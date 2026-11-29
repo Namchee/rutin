@@ -26,4 +26,8 @@ function generateDateRange(expr: string, month: number, year: number) {
   return Array.from({ length: DAYS_IN_MONTH[month - 1] }).map((_, idx) => idx + 1);
 }
 
+function parseStepRange(expr: string) {
+  const tokens = expr.split('-');
+}
+
 function generateRange(expr: string, field: FieldName) { }
