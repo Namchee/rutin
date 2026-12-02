@@ -1,5 +1,6 @@
 import type {
   AliasExpression,
+  DayOfWeekExpression,
   FieldNode,
   NumericExpression,
   WildcardExpression,
@@ -79,7 +80,7 @@ const MONTH_SPELLINGS: Record<string, keyof typeof MONTH_ALIAS> = {
   september: 'sep',
 };
 
-function parseWildcard(expr: string): WildcardExpression | undefined {
+function parseWildcardExpression(expr: string): WildcardExpression | undefined {
   if (expr === '*') {
     return {
       kind: '*',
@@ -99,7 +100,7 @@ function parseWildcard(expr: string): WildcardExpression | undefined {
   return undefined;
 }
 
-function parseNumeric(expr: string): NumericExpression | undefined {
+function parseNumericExpression(expr: string): NumericExpression | undefined {
   if (NUMERIC_PATTERN.test(expr)) {
     return {
       raw: expr,
@@ -134,14 +135,41 @@ function parseAliasIn(
   };
 }
 
-export function parseDayAlias(expr: string): AliasExpression | undefined {
+function parseDayAlias(expr: string): AliasExpression | undefined {
   return parseAliasIn(DAY_ALIAS, DAY_SPELLINGS, expr);
 }
 
-export function parseMonthAlias(expr: string): AliasExpression | undefined {
+function parseMonthAlias(expr: string): AliasExpression | undefined {
   return parseAliasIn(MONTH_ALIAS, MONTH_SPELLINGS, expr);
 }
 
+function parseNthExpression(expr: string): DayOfWeekExpression | undefined {
+  const tokens = expr.split('#');
+  if (tokens.length !== 2) {
+    return undefined;
+  }
+
+  const dow = parseNumericExpression(tokens[0]);
+  const nth = parseNumericExpression(tokens[1]);
+
+  if (!dow || !nth) {
+    return undefined;
+  }
+
+  return {
+    dow: dow,
+    nth: nth,
+    raw: expr,
+    type: 'dayOfWeek',
+  };
+}
+
 export function parseToken(expr: string): FieldNode | undefined {
-  return parseWildcard(expr) ?? parseNumeric(expr) ?? parseDayAlias(expr) ?? parseMonthAlias(expr);
+  return (
+    parseNthExpression(expr) ??
+    parseWildcardExpression(expr) ??
+    parseNumericExpression(expr) ??
+    parseDayAlias(expr) ??
+    parseMonthAlias(expr)
+  );
 }

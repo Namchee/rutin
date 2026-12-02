@@ -45,20 +45,19 @@ export interface StepExpression extends Expression {
   step: NumericExpression;
 }
 
-// 1,3,5 — also allows mixed and special members, e.g. `1,2,L`, `6L,15`.
+// 1,3,5
 export interface MultiExpression extends Expression {
   type: 'multi';
   value: Exclude<FieldNode, MultiExpression>[];
 }
 
 // L, LW
-// Day-of-month only: last day, or last weekday of the month.
 export interface LastDayExpression extends Expression {
   type: 'lastDay';
   kind: 'day' | 'weekday';
 }
 
-// 15W (day-of-month) / 5W (day-of-week)
+// 15W, 5W
 export interface LastWeekdayExpression extends Expression {
   type: 'nearestWeekday';
   value: NumericExpression;
@@ -77,9 +76,8 @@ export interface LastOffsetExpression extends Expression {
 }
 
 // 5#3
-// Third friday of the month: `<dayOfWeek>#<nth>`, nth is bounded to 1-5.
-export interface NthDayOfWeekExpression extends Expression {
-  type: 'nthDayOfWeek';
+export interface DayOfWeekExpression extends Expression {
+  type: 'dayOfWeek';
   dayOfWeek: NumericExpression;
   nth: NumericExpression;
 }
@@ -101,6 +99,6 @@ export type FieldNode =
   | LastWeekdayExpression
   | LastDayOfWeekExpression
   | LastOffsetExpression
-  | NthDayOfWeekExpression;
+  | DayOfWeekExpression;
 
 export type AnyExpression = FieldNode | MacroExpression;
