@@ -1,12 +1,22 @@
 import type {
   AliasExpression,
-  DayOfWeekExpression,
+  DOWExpression,
   FieldNode,
+  LastDayExpression,
+  LastDOWExpression,
+  LastOffsetExpression,
+  MultiExpression,
+  NearestWeekdayExpression,
   NumericExpression,
+  RangeExpression,
+  StepExpression,
   WildcardExpression,
 } from '@/types/lexer';
 
 const NUMERIC_PATTERN = /^\d+$/;
+const NEAREST_WEEKDAY_PATTERN = /^\d+W$/;
+const LAST_DOW_PATTERN = /^\d+L$/;
+const LAST_OFFSET_PATTERN = /^L-\d+$/;
 
 export const DAY_ALIAS = {
   fri: 6,
@@ -143,7 +153,7 @@ function parseMonthAlias(expr: string): AliasExpression | undefined {
   return parseAliasIn(MONTH_ALIAS, MONTH_SPELLINGS, expr);
 }
 
-function parseNthExpression(expr: string): DayOfWeekExpression | undefined {
+function parseNthExpression(expr: string): DOWExpression | undefined {
   const tokens = expr.split('#');
   if (tokens.length !== 2) {
     return undefined;
@@ -164,12 +174,157 @@ function parseNthExpression(expr: string): DayOfWeekExpression | undefined {
   };
 }
 
-export function parseToken(expr: string): FieldNode | undefined {
+function parseLastDayExpression(expr: string): LastDayExpression | undefined {
+  if (expr === 'L') {
+    return {
+      kind: 'day',
+      raw: expr,
+      type: 'lastDay',
+    };
+  }
+
+  if (expr === 'LW') {
+    return {
+      kind: 'weekday',
+      raw: expr,
+      type: 'lastDay',
+    };
+  }
+
+  return undefined;
+}
+
+function parseNearestWeekdayExpression(expr: string): NearestWeekdayExpression | undefined {
+  if (NEAREST_WEEKDAY_PATTERN.test(expr)) {
+    const child = parseNumericExpression(expr.slice(0, -1));
+
+    if (!child) {
+      return undefined;
+    }
+
+    return {
+      raw: expr,
+      type: 'nearestWeekday',
+      value: child,
+    };
+  }
+
+  return undefined;
+}
+
+function parseLastDOWExpression(expr: string): LastDOWExpression | undefined {
+  if (LAST_DOW_PATTERN.test(expr)) {
+    const child = parseNumericExpression(expr.slice(0, -1));
+
+    if (!child) {
+      return undefined;
+    }
+
+    return {
+      dow: child,
+      raw: expr,
+      type: 'lastDayOfWeek',
+    };
+  }
+
+  return undefined;
+}
+
+function parseLastOffsetExpression(expr: string): LastOffsetExpression | undefined {
+  if (LAST_OFFSET_PATTERN.test(expr)) {
+    const child = parseNumericExpression(expr.slice(2));
+
+    if (!child) {
+      return undefined;
+    }
+
+    return {
+      raw: expr,
+      type: 'lastOffset',
+      value: child,
+    };
+  }
+
+  return undefined;
+}
+
+function parseRangeExpression(expr: string): RangeExpression | undefined {
+  const tokens = expr.split('-');
+  if (tokens.length !== 2) {
+    return undefined;
+  }
+
+  const min = parseNumericExpression(tokens[0]);
+  const max = parseNumericExpression(tokens[1]);
+
+  if (!min || !max) {
+    return undefined;
+  }
+
+  return {
+    max: max,
+    min: min,
+    raw: expr,
+    type: 'range',
+  };
+}
+
+function parseStepExpression(expr: string): StepExpression | undefined {
+  const tokens = expr.split('/');
+  if (tokens.length !== 2) {
+    return;
+  }
+
+  const child =
+    parseRangeExpression(tokens[0]) ??
+    parseNumericExpression(tokens[0]) ??
+    parseWildcardExpression(tokens[0]);
+  const step = parseNumericExpression(tokens[1]);
+
+  if (!child || !step) {
+    return;
+  }
+
+  return {
+    raw: expr,
+    step: step,
+    type: 'step',
+    value: child,
+  };
+}
+
+function parseMultiExpression(expr: string): MultiExpression | undefined {
+  const tokens = expr.split(',');
+  // probably not a multi
+  if (tokens.length <= 1) {
+    return undefined;
+  }
+
+  const exprs = tokens.map(token => parseExpression(token));
+  if (exprs.some(expr => expr === undefined || expr.type === 'multi')) {
+    return undefined;
+  }
+
+  return {
+    raw: expr,
+    type: 'multi',
+    value: exprs as Exclude<FieldNode, MultiExpression>[],
+  };
+}
+
+export function parseExpression(expr: string): FieldNode | undefined {
   return (
+    parseMultiExpression(expr) ??
+    parseNearestWeekdayExpression(expr) ??
+    parseLastDOWExpression(expr) ??
+    parseLastOffsetExpression(expr) ??
+    parseLastDayExpression(expr) ??
     parseNthExpression(expr) ??
     parseWildcardExpression(expr) ??
     parseNumericExpression(expr) ??
     parseDayAlias(expr) ??
+    parseStepExpression(expr) ??
+    parseRangeExpression(expr) ??
     parseMonthAlias(expr)
   );
 }

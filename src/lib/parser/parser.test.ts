@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { DAY_ALIAS, MONTH_ALIAS, parseDayAlias, parseMonthAlias, parseToken } from './parser';
+import { DAY_ALIAS, MONTH_ALIAS, parseDayAlias, parseExpression, parseMonthAlias } from './parser';
 
 describe('alias tables', () => {
   it('has no entry that is a prefix of another', () => {
@@ -86,23 +86,23 @@ describe('month aliases', () => {
 
 describe('parseToken', () => {
   it('parses wildcards', () => {
-    expect(parseToken('*')).toMatchObject({ kind: '*', type: 'wildcard' });
-    expect(parseToken('?')).toMatchObject({ kind: '?', type: 'wildcard' });
+    expect(parseExpression('*')).toMatchObject({ kind: '*', type: 'wildcard' });
+    expect(parseExpression('?')).toMatchObject({ kind: '?', type: 'wildcard' });
   });
 
   it('parses numerics only as whole tokens', () => {
-    expect(parseToken('15')).toMatchObject({ type: 'numeric', value: 15 });
-    expect(parseToken('0')).toMatchObject({ type: 'numeric', value: 0 });
+    expect(parseExpression('15')).toMatchObject({ type: 'numeric', value: 15 });
+    expect(parseExpression('0')).toMatchObject({ type: 'numeric', value: 0 });
   });
 
   it('parses names as aliases', () => {
-    expect(parseToken('MON')).toMatchObject({ numeric: 2, type: 'alias' });
-    expect(parseToken('DEC')).toMatchObject({ numeric: 12, type: 'alias' });
+    expect(parseExpression('MON')).toMatchObject({ numeric: 2, type: 'alias' });
+    expect(parseExpression('DEC')).toMatchObject({ numeric: 12, type: 'alias' });
   });
 
   it('leaves compound and special tokens to the caller', () => {
     for (const expr of ['1-5', '*/5', '1,3,5', 'L', 'LW', '15W', '6L', 'L-3', '5#3', '']) {
-      expect(parseToken(expr)).toBeUndefined();
+      expect(parseExpression(expr)).toBeUndefined();
     }
   });
 });

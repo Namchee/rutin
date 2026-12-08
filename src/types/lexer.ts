@@ -58,27 +58,27 @@ export interface LastDayExpression extends Expression {
 }
 
 // 15W, 5W
-export interface LastWeekdayExpression extends Expression {
+export interface NearestWeekdayExpression extends Expression {
   type: 'nearestWeekday';
   value: NumericExpression;
 }
 
 // 6L
-export interface LastDayOfWeekExpression extends Expression {
+export interface LastDOWExpression extends Expression {
   type: 'lastDayOfWeek';
-  dayOfWeek: NumericExpression;
+  dow: NumericExpression;
 }
 
 // L-3
 export interface LastOffsetExpression extends Expression {
   type: 'lastOffset';
-  offset: NumericExpression;
+  value: NumericExpression;
 }
 
 // 5#3
-export interface DayOfWeekExpression extends Expression {
+export interface DOWExpression extends Expression {
   type: 'dayOfWeek';
-  dayOfWeek: NumericExpression;
+  dow: NumericExpression;
   nth: NumericExpression;
 }
 
@@ -96,9 +96,9 @@ export type FieldNode =
   | StepExpression
   | MultiExpression
   | LastDayExpression
-  | LastWeekdayExpression
-  | LastDayOfWeekExpression
+  | NearestWeekdayExpression
+  | LastDOWExpression
   | LastOffsetExpression
-  | DayOfWeekExpression;
+  | DOWExpression;
 
 export type AnyExpression = FieldNode | MacroExpression;
