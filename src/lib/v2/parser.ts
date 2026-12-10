@@ -5,6 +5,7 @@ import type {
   LastDayExpression,
   LastDOWExpression,
   LastOffsetExpression,
+  MacroExpression,
   MultiExpression,
   NearestWeekdayExpression,
   NumericExpression,
@@ -42,6 +43,24 @@ export const MONTH_ALIAS = {
   oct: 10,
   sep: 9,
 };
+
+const ALLOWED_MACROS = [
+  '@annually',
+  '@daily',
+  '@hourly',
+  '@midnight',
+  '@monthly',
+  '@weekly',
+  '@yearly',
+  'daily',
+  'hourly',
+  'minutely',
+  'monthly',
+  'quarterly',
+  'semianually',
+  'weekly',
+  'yearly',
+];
 
 const DAY_SPELLINGS: Record<string, keyof typeof DAY_ALIAS> = {
   fri: 'fri',
@@ -312,8 +331,20 @@ function parseMultiExpression(expr: string): MultiExpression | undefined {
   };
 }
 
+function parseMacroExpression(expr: string): MacroExpression | undefined {
+  if (ALLOWED_MACROS.includes(expr)) {
+    return {
+      raw: expr,
+      type: 'macro',
+    };
+  }
+
+  return undefined;
+}
+
 export function parseExpression(expr: string): FieldNode | undefined {
   return (
+    parseMacroExpression(expr) ??
     parseMultiExpression(expr) ??
     parseNearestWeekdayExpression(expr) ??
     parseLastDOWExpression(expr) ??

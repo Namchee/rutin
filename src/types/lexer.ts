@@ -85,7 +85,6 @@ export interface DOWExpression extends Expression {
 // @daily
 export interface MacroExpression extends Expression {
   type: 'macro';
-  value: string;
 }
 
 export type FieldNode =
@@ -99,6 +98,7 @@ export type FieldNode =
   | NearestWeekdayExpression
   | LastDOWExpression
   | LastOffsetExpression
-  | DOWExpression;
+  | DOWExpression
+  | MacroExpression;
 
 export type AnyExpression = FieldNode | MacroExpression;
