@@ -1,8 +1,8 @@
 import type { ScheduleFormat, TokenMap } from '@/types/schedule';
 
+import { DAY_OF_MONTH_NODES, DAY_OF_WEEK_NODES, LAST_DAY_ONLY } from '../v2/validator';
 import { createScheduleParser, MonthToNumber, OneBasedDayToNumber, UnixLikeMacros } from './base';
 import { decomposeSystemdTokens } from './systemd';
-import { createTokenValidator } from './validator';
 import { toOneBasedDayOfWeek } from './weekday-lib';
 
 function tokenizer(expr: string): TokenMap {
@@ -69,19 +69,18 @@ export const CloudflareWorkersParser = createScheduleParser({
   },
   fieldOrder: ['minute', 'hour', 'dayOfMonth', 'month', 'dayOfWeek'],
   fields: {
-    dayOfMonth: { max: 31, min: 1 },
-    dayOfWeek: { aliases: OneBasedDayToNumber, max: 7, min: 1 },
+    dayOfMonth: { allow: DAY_OF_MONTH_NODES, max: 31, min: 1 },
+    dayOfWeek: {
+      aliases: OneBasedDayToNumber,
+      allow: DAY_OF_WEEK_NODES,
+      lastDayKinds: LAST_DAY_ONLY,
+      max: 7,
+      min: 1,
+    },
     hour: { max: 23, min: 0 },
     minute: { max: 59, min: 0 },
     month: { aliases: MonthToNumber, max: 12, min: 1 },
   },
   isDoWZeroBased: false,
   tokenizer,
-  validators: {
-    dayOfMonth: createTokenValidator(/[^0-9*,\-/LW]/i, 1, 31),
-    dayOfWeek: createTokenValidator(/[^0-9*,\-/L#]/i, 1, 7),
-    hour: createTokenValidator(/[^0-9*,\-/]/, 0, 23),
-    minute: createTokenValidator(/[^0-9*,\-/]/, 0, 59),
-    month: createTokenValidator(/[^0-9*,\-/]/, 1, 12),
-  },
 });

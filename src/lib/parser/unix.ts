@@ -2,7 +2,6 @@ import type { ScheduleFormat, TokenMap } from '@/types/schedule';
 
 import { createScheduleParser, MonthToNumber, UnixLikeMacros, ZeroBasedDayToNumber } from './base';
 import { decomposeSystemdTokens } from './systemd';
-import { createTokenValidator } from './validator';
 import { toZeroBasedDayOfWeek } from './weekday-lib';
 
 function tokenizer(expr: string) {
@@ -80,11 +79,4 @@ export const UNIXParser = createScheduleParser({
   isDoWZeroBased: true,
   macros: UnixLikeMacros,
   tokenizer,
-  validators: {
-    dayOfMonth: createTokenValidator(/[^0-9*,\-/]/i, 1, 31),
-    dayOfWeek: createTokenValidator(/[^0-9*,\-/]/, 0, 7),
-    hour: createTokenValidator(/[^0-9*,\-/]/, 0, 23),
-    minute: createTokenValidator(/[^0-9*,\-/]/, 0, 59),
-    month: createTokenValidator(/[^0-9*,\-/]/, 1, 12),
-  },
 });

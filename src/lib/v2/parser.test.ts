@@ -561,9 +561,31 @@ describe('parseExpression', () => {
     });
   });
 
-  describe.todo('Compound expressions', () => {
-    it.todo('should parse alias endpoints in a range (MON-FRI)');
-    it.todo('should parse alias endpoints in a step (MON-FRI/2)');
+  describe('Compound expressions', () => {
+    it('should parse alias endpoints in a range (MON-FRI)', () => {
+      const expr = 'MON-FRI';
+
+      const result = parseExpression(expr);
+
+      expect(result).toMatchObject({
+        max: { type: 'alias', value: 6 },
+        min: { type: 'alias', value: 2 },
+        type: 'range',
+      });
+    });
+
+    it('should parse alias endpoints in a step (MON-FRI/2)', () => {
+      const expr = 'MON-FRI/2';
+
+      const result = parseExpression(expr);
+
+      expect(result).toMatchObject({
+        step: { type: 'numeric', value: 2 },
+        type: 'step',
+        value: { max: { value: 6 }, min: { value: 2 }, type: 'range' },
+      });
+    });
+
     it.todo('should parse an alias as an nth target (MON#2)');
     it.todo('should parse an alias as the step value (*/MON)');
   });

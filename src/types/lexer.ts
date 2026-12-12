@@ -31,11 +31,13 @@ export interface AliasExpression extends Expression {
   value: number;
 }
 
-// 1-5
+// 1-5, MON-FRI
+export type RangeOperand = AliasExpression | NumericExpression;
+
 export interface RangeExpression extends Expression {
   type: 'range';
-  min: NumericExpression;
-  max: NumericExpression;
+  min: RangeOperand;
+  max: RangeOperand;
 }
 
 // */5, 5/10, 1-5/2

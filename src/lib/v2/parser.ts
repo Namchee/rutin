@@ -10,6 +10,7 @@ import type {
   NearestWeekdayExpression,
   NumericExpression,
   RangeExpression,
+  RangeOperand,
   StepExpression,
   WildcardExpression,
 } from '@/types/lexer';
@@ -267,14 +268,18 @@ function parseLastOffsetExpression(expr: string): LastOffsetExpression | undefin
   return undefined;
 }
 
+function parseRangeOperand(expr: string): RangeOperand | undefined {
+  return parseNumericExpression(expr) ?? parseDayAlias(expr) ?? parseMonthAlias(expr);
+}
+
 function parseRangeExpression(expr: string): RangeExpression | undefined {
   const tokens = expr.split('-');
   if (tokens.length !== 2) {
     return undefined;
   }
 
-  const min = parseNumericExpression(tokens[0]);
-  const max = parseNumericExpression(tokens[1]);
+  const min = parseRangeOperand(tokens[0]);
+  const max = parseRangeOperand(tokens[1]);
 
   if (!min || !max) {
     return undefined;
@@ -342,7 +347,7 @@ function parseMacroExpression(expr: string): MacroExpression | undefined {
   return undefined;
 }
 
-export function parseExpression(expr: string): FieldNode | undefined {
+function parseUncached(expr: string): FieldNode | undefined {
   return (
     parseMacroExpression(expr) ??
     parseMultiExpression(expr) ??
@@ -358,4 +363,27 @@ export function parseExpression(expr: string): FieldNode | undefined {
     parseRangeExpression(expr) ??
     parseMonthAlias(expr)
   );
+}
+
+const CACHE_LIMIT = 512;
+const cache = new Map<string, FieldNode | undefined>();
+
+export function parseExpression(expr: string): FieldNode | undefined {
+  if (cache.has(expr)) {
+    return cache.get(expr);
+  }
+
+  const node = parseUncached(expr);
+
+  if (cache.size >= CACHE_LIMIT) {
+    const oldest = cache.keys().next().value;
+
+    if (oldest !== undefined) {
+      cache.delete(oldest);
+    }
+  }
+
+  cache.set(expr, node);
+
+  return node;
 }
