@@ -145,16 +145,20 @@ export const UnixLikeMacros: Record<string, string> = {
 };
 
 /**
- * Get number of days in a certain month
- *
- * @param {number} year Current year
- * @param {number} month Current month
- * @returns {number} Number of day in that month
+ * Length of a month and the weekday of its first day.
  */
 interface MonthInfo {
   days: number;
   firstDow: number;
 }
+
+/**
+ * A full repetition cycle of the Gregorian calendar: 146097 days, which is
+ * exactly 20871 weeks. If a schedule has no match within one cycle, it never
+ * has one, so the iterator can stop instead of searching forever.
+ */
+const CALENDAR_CYCLE_YEARS = 400;
+
 const MONTH_CACHE_LIMIT = 4096;
 const monthCache = new Map<number, MonthInfo>();
 
@@ -393,6 +397,13 @@ function createTicker(
       let { day, hour, minute, month, year } = from;
 
       while (true) {
+        // Without a year field the calendar repeats every 400 years, so a
+        // schedule that cannot match within one cycle (e.g. `30 2`, February
+        // 30th) never will: stop instead of scanning to the year limit.
+        if (!years && year - from.year > CALENDAR_CYCLE_YEARS) {
+          return null;
+        }
+
         // Year: snap up to the next allowed year. Years do not repeat, so an
         // exhausted list means there is no next match at all.
         if (years) {

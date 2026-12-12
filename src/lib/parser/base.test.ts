@@ -410,6 +410,47 @@ describe('iterator: one-based DOW (Quartz/Amazon)', () => {
   });
 });
 
+describe('iterator: unsatisfiable expressions', () => {
+  it('terminates instead of looping forever on February 30th', () => {
+    expect(fires('0 0 30 2 *', 1)).toEqual([]);
+  });
+
+  it('terminates on a day that no month has', () => {
+    expect(fires('0 0 31 4 *', 1)).toEqual([]);
+    expect(fires('0 0 31 2 *', 1)).toEqual([]);
+  });
+
+  it('terminates when the only allowed year misses the date', () => {
+    const dates: Temporal.PlainDateTime[] = [];
+    for (const d of QuartzParser.iterate('0 0 0 30 2 ? 2027', START)) {
+      dates.push(d);
+      if (dates.length === 1) break;
+    }
+
+    expect(dates).toEqual([]);
+  });
+
+  it('still iterates past the leap cycle for satisfiable expressions', () => {
+    const dates = fires('0 0 29 2 *', 3);
+    expect(dates.map(d => d.toString().slice(0, 10))).toEqual([
+      '2028-02-29',
+      '2032-02-29',
+      '2036-02-29',
+    ]);
+  });
+
+  it('still iterates a wildcard schedule from a far future start', () => {
+    const far = Temporal.PlainDateTime.from('2300-01-01T00:00:00');
+    const dates: Temporal.PlainDateTime[] = [];
+    for (const d of UNIXParser.iterate('* * * * *', far)) {
+      dates.push(d);
+      if (dates.length === 1) break;
+    }
+
+    expect(dates[0].toString()).toBe('2300-01-01T00:01:00');
+  });
+});
+
 describe('iterator: year support', () => {
   function firesInYear(expr: string, count: number): Temporal.PlainDateTime[] {
     const dates: Temporal.PlainDateTime[] = [];
