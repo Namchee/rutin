@@ -1,16 +1,10 @@
 import type { ScheduleFormat, TokenMap } from '@/types/schedule';
-
-import {
-  DAY_OF_MONTH_NODES,
-  DAY_OF_WEEK_NODES,
-  LAST_DAY_ONLY,
-  STAR_OR_QUESTION,
-} from '../v2/validator';
 import { createScheduleParser, MonthToNumber, OneBasedDayToNumber, UnixLikeMacros } from './base';
 import { decomposeSystemdTokens } from './systemd';
+import { DAY_OF_MONTH_NODES, DAY_OF_WEEK_NODES, LAST_DAY_ONLY } from './validator';
 import { toOneBasedDayOfWeek } from './weekday-lib';
 
-function tokenizer(expr: string) {
+function tokenizer(expr: string): TokenMap {
   const tokens = Array.from(expr.trim().matchAll(/\S+/g), match => ({
     position: [match.index, match.index + match[0].length] as [number, number],
     value: match[0],
@@ -22,13 +16,12 @@ function tokenizer(expr: string) {
     hour: tokens[1],
     minute: tokens[0],
     month: tokens[3],
-    year: tokens[5],
   };
 }
 
-export const AmazonParser = createScheduleParser({
+export const CloudflareWorkersParser = createScheduleParser({
   convert(tokens: TokenMap, raw: string, from: ScheduleFormat) {
-    if (from === 'amazon') {
+    if (from === 'cf-workers') {
       return {
         tokens,
         value: raw,
@@ -36,12 +29,8 @@ export const AmazonParser = createScheduleParser({
     }
 
     if (['unix', 'node'].includes(from) && raw.trim() in UnixLikeMacros) {
-      const actual = `${UnixLikeMacros[raw.trim()]} *`;
-
-      return {
-        tokens: tokenizer(actual),
-        value: actual,
-      };
+      const actual = UnixLikeMacros[raw.trim()];
+      return this.convert(tokenizer(actual), actual, 'unix');
     }
 
     let minute = tokens.minute?.value;
@@ -49,9 +38,7 @@ export const AmazonParser = createScheduleParser({
     let dayOfMonth = tokens.dayOfMonth?.value;
     let month = tokens.month?.value;
     let dayOfWeek = tokens.dayOfWeek?.value;
-    let year = tokens.year?.value;
 
-    // it's systemd time
     if (from === 'systemd') {
       const systemd = decomposeSystemdTokens(tokens);
       minute = systemd.minute;
@@ -59,43 +46,39 @@ export const AmazonParser = createScheduleParser({
       dayOfMonth = systemd.dayOfMonth;
       month = systemd.month;
       dayOfWeek = systemd.dayOfWeek;
-      year = systemd.year;
     }
 
-    const normalizedDayOfMonth = dayOfMonth ?? '*';
+    const normalizedDayOfMonth = dayOfMonth === '?' ? '*' : (dayOfMonth ?? '*');
 
     let normalizedDayOfWeek = '*';
     if (dayOfWeek) {
-      normalizedDayOfWeek = dayOfWeek;
+      normalizedDayOfWeek = dayOfWeek === '?' ? '*' : dayOfWeek;
 
       if (['unix', 'node'].includes(from)) {
         normalizedDayOfWeek = toOneBasedDayOfWeek(normalizedDayOfWeek);
       }
     }
 
-    const serialized = `${minute} ${hour} ${normalizedDayOfMonth} ${month} ${normalizedDayOfWeek} ${year ?? '*'}`;
+    const serialized = `${minute} ${hour} ${normalizedDayOfMonth} ${month} ${normalizedDayOfWeek}`;
 
     return {
       tokens: tokenizer(serialized),
       value: serialized,
     };
   },
-  fieldOrder: ['minute', 'hour', 'dayOfMonth', 'month', 'dayOfWeek', 'year'],
+  fieldOrder: ['minute', 'hour', 'dayOfMonth', 'month', 'dayOfWeek'],
   fields: {
-    dayOfMonth: { allow: DAY_OF_MONTH_NODES, max: 31, min: 1, wildcardKinds: STAR_OR_QUESTION },
-    // 7 is Sunday
+    dayOfMonth: { allow: DAY_OF_MONTH_NODES, max: 31, min: 1 },
     dayOfWeek: {
       aliases: OneBasedDayToNumber,
       allow: DAY_OF_WEEK_NODES,
       lastDayKinds: LAST_DAY_ONLY,
       max: 7,
       min: 1,
-      wildcardKinds: STAR_OR_QUESTION,
     },
     hour: { max: 23, min: 0 },
     minute: { max: 59, min: 0 },
     month: { aliases: MonthToNumber, max: 12, min: 1 },
-    year: { max: 2199, min: 1970 },
   },
   isDoWZeroBased: false,
   tokenizer,

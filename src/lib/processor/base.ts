@@ -2,16 +2,15 @@ import { toString as describeSchedule } from 'cronstrue';
 import { Temporal } from 'temporal-polyfill/full';
 import type { FieldNode } from '@/types/lexer';
 import type { FieldName, NormalizedSchedule, ScheduleFormat, TokenMap } from '@/types/schedule';
-import { expandValues } from '../v2/expand';
-import { parseExpression } from '../v2/parser';
+import { expandValues, parseExpression } from './expression';
+import type { ScheduleParser } from './types';
 import {
   BASIC_NODES,
   type FieldRule,
   type LastDayKind,
   validateToken,
   type WildcardKind,
-} from '../v2/validator';
-import type { ScheduleParser } from './types';
+} from './validator';
 
 interface Field {
   /** Node kinds this field accepts. Defaults to plain arithmetic and `*`. */
@@ -144,6 +143,14 @@ export const UnixLikeMacros: Record<string, string> = {
   '@yearly': '0 0 1 1 *',
 };
 
+interface Position {
+  day: number;
+  hour: number;
+  minute: number;
+  month: number;
+  year: number;
+}
+
 /**
  * Length of a month and the weekday of its first day.
  */
@@ -152,22 +159,13 @@ interface MonthInfo {
   firstDow: number;
 }
 
-/**
- * A full repetition cycle of the Gregorian calendar: 146097 days, which is
- * exactly 20871 weeks. If a schedule has no match within one cycle, it never
- * has one, so the iterator can stop instead of searching forever.
- */
-const CALENDAR_CYCLE_YEARS = 400;
+const CALENDAR_CYCLE_YEARS = 100;
 
 const MONTH_CACHE_LIMIT = 4096;
 const monthCache = new Map<number, MonthInfo>();
 
 /**
  * Get cached facts about a month.
- *
- * Day matching runs per day, so the two facts that need a `Temporal`
- * construction (length of the month and the weekday of its first day) are
- * derived once per month and every other weekday is plain arithmetic.
  *
  * @param {number} year Year of the month
  * @param {number} month Month, 1-indexed
@@ -198,7 +196,7 @@ function monthInfo(year: number, month: number): MonthInfo {
 }
 
 /**
- * Get the weekday of a date without constructing a `Temporal` object per call.
+ * Get the weekday of a date without constructing a `Temporal` object.
  *
  * @param {number} year Year of the date
  * @param {number} month Month of the date
@@ -225,9 +223,6 @@ const aliasPatterns = new WeakMap<Record<string, number>, RegExp>();
 /**
  * Get the substitution pattern of an alias table.
  *
- * Aliases live in module-level tables, so the pattern is built once per table
- * instead of on every token.
- *
  * @param {Record<string, number>} aliases Alias table of a field
  * @returns {RegExp} Global, case-insensitive alias pattern
  */
@@ -252,10 +247,6 @@ const rangeCache = new Map<string, number[]>();
 
 /**
  * Describe an expression, reusing previous results.
- *
- * `cronstrue` is the single most expensive step of `process()` (~7µs), and the
- * same normalized expression is re-described on every keystroke and by every
- * component that renders it.
  *
  * @param {string} value Normalized expression
  * @param {boolean} isZeroBased Whether day of week starts at 0
@@ -284,14 +275,6 @@ function describe(value: string, isZeroBased: boolean): string {
   return descriptor;
 }
 
-interface Position {
-  day: number;
-  hour: number;
-  minute: number;
-  month: number;
-  year: number;
-}
-
 /**
  * Find the first value that is greater than or equal to a target.
  *
@@ -317,14 +300,7 @@ function lowerBound(values: number[], target: number): number {
 }
 
 /**
- * Create the ticker used by `iterate`.
- *
- * Every field is laid out as a sorted list of allowed values up front (days are
- * laid out per month, since the calendar changes their domain), and the ticker
- * carries a position instead of searching. `seek` snaps a position forward to
- * the next matching instant: each field is advanced to the first allowed value
- * at or after the requested one, and an exhausted field carries into the field
- * above it.
+ * Create a base schedule processor with specified rules for dialect.
  *
  * @param {Partial<Record<FieldName, number[]>>} ranges Allowed values per field
  * @param {CompiledDayField} dom Compiled date of month matchers
@@ -333,7 +309,7 @@ function lowerBound(values: number[], target: number): number {
  * @param {boolean} isDowWild Whether the weekday is a wildcard
  * @returns {{ seek: (from: Position) => Temporal.PlainDateTime | null }} Ticker
  */
-function createTicker(
+function createProcessor(
   ranges: Partial<Record<FieldName, number[]>>,
   dom: CompiledDayField,
   dow: CompiledDayField,
@@ -629,7 +605,7 @@ export function createScheduleParser({
 
       // Find shortest equivalent form
       const parts: string[] = [];
-      for (let i = 0; i < values.length; ) {
+      for (let i = 0; i < values.length;) {
         let j = i;
         while (j + 1 < values.length && values[j + 1] === values[j] + 1) {
           j++;
@@ -927,7 +903,7 @@ export function createScheduleParser({
         second: 0,
       });
 
-      const ticker = createTicker(ranges, domCompiled, dowCompiled, isDomWild, isDowWild);
+      const ticker = createProcessor(ranges, domCompiled, dowCompiled, isDomWild, isDowWild);
 
       // The generator yields instants strictly after `start`.
       let cursor: Position = {

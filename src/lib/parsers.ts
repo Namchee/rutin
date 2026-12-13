@@ -1,12 +1,12 @@
 import type { ScheduleFormat } from '@/types/schedule';
 
-import { AmazonParser } from './parser/amazon';
-import { CloudflareWorkersParser } from './parser/cf-workers';
-import { NodeParser } from './parser/node';
-import { QuartzParser } from './parser/quartz';
-import { SystemdParser } from './parser/systemd';
-import type { ScheduleParser } from './parser/types';
-import { UNIXParser } from './parser/unix';
+import { AmazonParser } from './processor/amazon';
+import { CloudflareWorkersParser } from './processor/cf-workers';
+import { NodeParser } from './processor/node';
+import { QuartzParser } from './processor/quartz';
+import { SystemdParser } from './processor/systemd';
+import type { ScheduleParser } from './processor/types';
+import { UNIXParser } from './processor/unix';
 
 export const Parsers: Record<ScheduleFormat, ScheduleParser> = {
   amazon: AmazonParser,

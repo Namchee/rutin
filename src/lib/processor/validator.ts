@@ -1,26 +1,17 @@
 /**
  * Semantic validation for the lexed schedule AST.
- *
- * Parsing only guarantees the *shape* of an expression. A bound such as
- * "seconds run from 0 to 59" is dialect knowledge, so every dialect supplies a
- * `FieldRule` per field and the walk below applies that rule to each node
- * variant. Do not add a `validate<FieldName>` function here: extend a dialect
- * rule table instead.
  */
 
 import type { FieldNode } from '@/types/lexer';
 import type { FieldName } from '@/types/schedule';
-import { parseExpression } from './parser';
+import { parseExpression } from './expression';
 
 export type ValidationErrorReason = 'malformed' | 'outOfRange' | 'unsupported';
 
 export interface ValidationError {
-  /** Field that owns the offending node. */
   field: FieldName;
-  /** Smallest node that failed validation. Absent when the token did not parse. */
   node?: FieldNode;
   reason: ValidationErrorReason;
-  /** Raw token that failed validation. */
   token: string;
 }
 
@@ -34,24 +25,16 @@ export type WildcardKind = '*' | '?';
  * the numerics nested inside `range`, `step`, and `multi` expressions.
  */
 export interface FieldRule {
-  /** Complete set of node kinds legal in this field. Nothing is implicit. */
   allow: ReadonlySet<FieldNode['type']>;
-  /** `lastDay` variants that are legal. Defaults to both. */
   lastDayKinds?: ReadonlySet<LastDayKind>;
-  /** Inclusive numeric upper bound. */
   max: number;
-  /** Highest legal `n` in a `dow#n` occurrence. Defaults to 5. */
   maxOccurrence?: number;
-  /** Inclusive numeric lower bound. */
   min: number;
-  /** Wildcard variants that are legal. Defaults to `*` only. */
   wildcardKinds?: ReadonlySet<WildcardKind>;
 }
 
 /**
- * Node kinds that any field may express. Everything else (`L`, `LW`, `5#3`,
- * `5W`, `L-3`, `JAN`, `@daily`, ...) is dialect and field specific, so it has
- * to be opted into through `FieldRule.allow`.
+ * Node kinds that all field may express. Might be wrong? Revisit later.
  */
 export const BASIC_NODES: ReadonlySet<FieldNode['type']> = new Set([
   'multi',
@@ -64,7 +47,7 @@ export const BASIC_NODES: ReadonlySet<FieldNode['type']> = new Set([
 export const ONLY_STAR: ReadonlySet<WildcardKind> = new Set(['*']);
 export const STAR_OR_QUESTION: ReadonlySet<WildcardKind> = new Set(['*', '?']);
 
-/** `L`, `LW`, `15W`, `L-3` and plain arithmetic. */
+/** `L`, `LW`, `15W`, `L-3` */
 export const DAY_OF_MONTH_NODES: ReadonlySet<FieldNode['type']> = new Set([
   ...BASIC_NODES,
   'lastDay',
@@ -72,7 +55,7 @@ export const DAY_OF_MONTH_NODES: ReadonlySet<FieldNode['type']> = new Set([
   'nearestWeekday',
 ]);
 
-/** `1L`, `5#3`, `L`, `L-3` and plain arithmetic. */
+/** `1L`, `5#3`, `L`, `L-3` */
 export const DAY_OF_WEEK_NODES: ReadonlySet<FieldNode['type']> = new Set([
   ...BASIC_NODES,
   'dayOfWeek',
@@ -81,11 +64,8 @@ export const DAY_OF_WEEK_NODES: ReadonlySet<FieldNode['type']> = new Set([
   'lastOffset',
 ]);
 
-/** `lastDayOfWeek` takes a day-of-week operand, so `LW` is not meaningful there. */
 export const LAST_DAY_ONLY: ReadonlySet<LastDayKind> = new Set(['day']);
-
 const BOTH_LAST_DAY_KINDS: ReadonlySet<LastDayKind> = new Set(['day', 'weekday']);
-
 const DEFAULT_MAX_OCCURRENCE = 5;
 
 /**
@@ -173,13 +153,12 @@ function checkStep(
 ): void {
   visit(field, node.value, rule, errors);
 
-  // `?/5` is meaningless: `?` means "no specific value", so there is nothing
-  // for the step to walk over.
+  // Step doesn't allow `?` wildcard
   if (node.value.type === 'wildcard' && node.value.kind === '?') {
     fail(field, node, 'malformed', errors);
   }
 
-  // A step of zero never advances, regardless of dialect.
+  // /0.
   if (node.step.value <= 0) {
     fail(field, node.step, 'malformed', errors);
   }
@@ -234,8 +213,6 @@ function visit(
 
       return;
 
-    // Opt-in node kinds: the dialect accepted the kind, but the operands
-    // nested inside them still have to respect the field bounds.
     case 'nearestWeekday': // 15W
       checkNumeric(field, node.value, rule, errors);
 
@@ -254,8 +231,7 @@ function visit(
       return;
 
     case 'lastOffset': // L-3
-      // `L-n` shifts back from the last day of the period, so `n` has to leave
-      // a day to shift to: 0 <= n < max.
+      // Prevents last from being negative
       if (node.value.value < 0 || node.value.value >= rule.max) {
         fail(field, node.value, 'outOfRange', errors);
       }
@@ -272,11 +248,9 @@ function visit(
       return;
 
     case 'macro':
-      // Macros stand in for a whole expression, so there is nothing to bound.
       return;
 
     default:
-      // Exhaustiveness guard: a new node kind must decide its own validation.
       fail(field, node, 'unsupported', errors);
   }
 }

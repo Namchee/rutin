@@ -1,14 +1,13 @@
 import type { ScheduleFormat, TokenMap } from '@/types/schedule';
-
+import { createScheduleParser, MonthToNumber, UnixLikeMacros, ZeroBasedDayToNumber } from './base';
+import { decomposeSystemdTokens } from './systemd';
 import {
   DAY_OF_MONTH_NODES,
   DAY_OF_WEEK_NODES,
   LAST_DAY_ONLY,
   STAR_OR_QUESTION,
-} from '../v2/validator';
-import { createScheduleParser, MonthToNumber, OneBasedDayToNumber, UnixLikeMacros } from './base';
-import { decomposeSystemdTokens } from './systemd';
-import { toOneBasedDayOfWeek } from './weekday-lib';
+} from './validator';
+import { toZeroBasedDayOfWeek } from './weekday-lib';
 
 function tokenizer(expr: string) {
   const tokens = Array.from(expr.trim().matchAll(/\S+/g), match => ({
@@ -16,14 +15,13 @@ function tokenizer(expr: string) {
     value: match[0],
   }));
 
-  if (tokens.length === 6) {
+  if (tokens.length <= 5) {
     return {
-      dayOfMonth: tokens[3],
-      dayOfWeek: tokens[5],
-      hour: tokens[2],
-      minute: tokens[1],
-      month: tokens[4],
-      second: tokens[0],
+      dayOfMonth: tokens[2],
+      dayOfWeek: tokens[4],
+      hour: tokens[1],
+      minute: tokens[0],
+      month: tokens[3],
     };
   }
 
@@ -34,24 +32,16 @@ function tokenizer(expr: string) {
     minute: tokens[1],
     month: tokens[4],
     second: tokens[0],
-    year: tokens[6],
   };
 }
 
-export const QuartzParser = createScheduleParser({
+export const NodeParser = createScheduleParser({
   convert(tokens: TokenMap, raw: string, from: ScheduleFormat) {
-    if (from === 'quartz') {
+    if (from === 'node' || (from === 'unix' && raw.trim() in UnixLikeMacros)) {
       return {
         tokens,
         value: raw,
       };
-    }
-
-    const isUnixLike = ['unix', 'node'].includes(from);
-
-    if (isUnixLike && raw.trim() in UnixLikeMacros) {
-      const actual = UnixLikeMacros[raw.trim()];
-      return this.convert(tokenizer(actual), actual, 'unix');
     }
 
     let seconds = tokens.second?.value;
@@ -60,45 +50,45 @@ export const QuartzParser = createScheduleParser({
     let dayOfMonth = tokens.dayOfMonth?.value;
     let month = tokens.month?.value;
     let dayOfWeek = tokens.dayOfWeek?.value;
-    let year = tokens.year?.value;
 
     if (from === 'systemd') {
       const systemd = decomposeSystemdTokens(tokens);
+
       seconds = systemd.second;
       minute = systemd.minute;
       hour = systemd.hour;
       dayOfMonth = systemd.dayOfMonth;
       month = systemd.month;
       dayOfWeek = systemd.dayOfWeek;
-      year = systemd.year;
     }
 
-    const normalizedDayOfMonth = dayOfMonth ?? '*';
+    const normalizedDayOfMonth = dayOfMonth === '?' ? '*' : (dayOfMonth ?? '*');
 
     let normalizedDayOfWeek = '*';
     if (dayOfWeek) {
-      normalizedDayOfWeek = dayOfWeek;
+      normalizedDayOfWeek = dayOfWeek === '?' ? '*' : dayOfWeek;
 
-      if (isUnixLike) {
-        normalizedDayOfWeek = toOneBasedDayOfWeek(normalizedDayOfWeek);
+      if (from !== 'unix') {
+        normalizedDayOfWeek = toZeroBasedDayOfWeek(normalizedDayOfWeek);
       }
     }
 
-    const yearPart = year ? ` ${year}` : '';
-
-    const serialized = `${seconds ?? '0'} ${minute} ${hour} ${normalizedDayOfMonth} ${month} ${normalizedDayOfWeek}${yearPart}`;
+    let serialized = `${minute} ${hour} ${normalizedDayOfMonth} ${month} ${normalizedDayOfWeek}`;
+    if (seconds) {
+      serialized = `${seconds} ${serialized}`;
+    }
 
     return {
       tokens: tokenizer(serialized),
       value: serialized,
     };
   },
-  fieldOrder: ['second', 'minute', 'hour', 'dayOfMonth', 'month', 'dayOfWeek', 'year'],
+  fieldOrder: ['second', 'minute', 'hour', 'dayOfMonth', 'month', 'dayOfWeek'],
   fields: {
     dayOfMonth: { allow: DAY_OF_MONTH_NODES, max: 31, min: 1, wildcardKinds: STAR_OR_QUESTION },
     // 7 is Sunday
     dayOfWeek: {
-      aliases: OneBasedDayToNumber,
+      aliases: ZeroBasedDayToNumber,
       allow: DAY_OF_WEEK_NODES,
       lastDayKinds: LAST_DAY_ONLY,
       max: 7,
@@ -108,9 +98,9 @@ export const QuartzParser = createScheduleParser({
     hour: { max: 23, min: 0 },
     minute: { max: 59, min: 0 },
     month: { aliases: MonthToNumber, max: 12, min: 1 },
-    second: { max: 59, min: 0 },
-    year: { max: 2199, min: 1970, optional: true },
+    second: { max: 59, min: 0, optional: true },
   },
-  isDoWZeroBased: false,
+  isDoWZeroBased: true,
+  macros: UnixLikeMacros,
   tokenizer,
 });
