@@ -138,8 +138,6 @@ function checkRange(
   checkNumeric(field, node.min, rule, errors);
   checkNumeric(field, node.max, rule, errors);
 
-  // Descending ranges are not a cross-dialect concept. Dialects that support
-  // wraparound (e.g. Quartz `FRI-MON`) have to model it explicitly.
   if (node.min.value > node.max.value) {
     fail(field, node, 'malformed', errors);
   }

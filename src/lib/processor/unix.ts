@@ -1,8 +1,13 @@
 import type { ScheduleFormat, TokenMap } from '@/types/schedule';
 
-import { createScheduleParser, MonthToNumber, UnixLikeMacros, ZeroBasedDayToNumber } from './base';
+import {
+  createScheduleParser,
+  MonthToNumber,
+  toZeroBasedDayOfWeek,
+  UnixLikeMacros,
+  ZeroBasedDayToNumber,
+} from './base';
 import { decomposeSystemdTokens } from './systemd';
-import { toZeroBasedDayOfWeek } from './weekday-lib';
 
 function tokenizer(expr: string) {
   const tokens = Array.from(expr.trim().matchAll(/\S+/g), match => ({

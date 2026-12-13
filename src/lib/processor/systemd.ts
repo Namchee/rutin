@@ -1,7 +1,14 @@
 import { toString as describeSchedule } from 'cronstrue';
 import { Temporal } from 'temporal-polyfill/full';
 import type { FieldName, NormalizedSchedule, ScheduleFormat, TokenMap } from '@/types/schedule';
-import { daysInMonth, OneBasedDayToNumber, UnixLikeMacros } from './base';
+import {
+  createProcessor,
+  daysInMonth,
+  OneBasedDayToNumber,
+  type Position,
+  UnixLikeMacros,
+  weekdayOf,
+} from './base';
 import { QuartzParser } from './quartz';
 
 import type { ScheduleParser, ValidationResult } from './types';
@@ -260,96 +267,49 @@ function parseWeekday(expr: string): number[] | undefined {
  * shift it by one.
  */
 function dayOfWeek(year: number, month: number, day: number): number {
-  const monBased = Temporal.PlainDate.from({ day, month, year }).dayOfWeek;
-  return (monBased % 7) + 1;
+  return (weekdayOf(year, month, day) % 7) + 1;
 }
 
 /**
- * Find the next datetime at or after `curr` that matches the spec.
+ * Lay out the matching days of a month for this spec.
  *
- * @param {Temporal.PlainDateTime} curr Temporal datetime to start from
- * @param {CalendarInstance} spec Calendar instance.
+ * Weekday and day-of-month must both match, and `~N` counts back from the end
+ * of the month instead of picking from the day list.
  *
- * @returns {Temporal.PlainDateTime} Next datetime according to the instance
- * relative to current datetime.
+ * @param {CalendarInstance} spec Calendar instance
+ * @param {number} year Year to plan
+ * @param {number} month Month to plan
+ * @returns {number[]} Ascending matching days, possibly empty
  */
-function nextMatch(
-  curr: Temporal.PlainDateTime,
-  spec: CalendarInstance,
-): Temporal.PlainDateTime | null {
-  while (true) {
-    if (!spec.year.includes(curr.year)) {
-      const nextYear = spec.year.find(y => y > curr.year);
+function matchingDays(spec: CalendarInstance, year: number, month: number): number[] {
+  const last = daysInMonth(year, month);
+  const weekdays = spec.weekday === undefined ? undefined : new Set(spec.weekday);
 
-      // No allowed year lies ahead...
-      if (nextYear === undefined) {
-        return null;
-      }
+  if (spec.lastDayOffset !== undefined) {
+    const day = last - spec.lastDayOffset + 1;
 
-      curr = curr.with({ day: 1, hour: 0, minute: 0, month: 1, second: 0, year: nextYear });
-
-      continue;
+    if (day < 1 || day > last) {
+      return [];
     }
 
-    if (!spec.month.includes(curr.month)) {
-      const nextMonth = spec.month.find(m => m > curr.month) ?? spec.month[0];
-      const year = nextMonth <= curr.month ? curr.year + 1 : curr.year;
-
-      curr = curr.with({ day: 1, hour: 0, minute: 0, month: nextMonth, second: 0, year });
-
-      continue;
-    }
-
-    // Weekday and day-of-month (or `~N` offset) must both match.
-    const weekdayOk =
-      spec.weekday === undefined ||
-      spec.weekday.includes(dayOfWeek(curr.year, curr.month, curr.day));
-    const dayOk =
-      spec.lastDayOffset !== undefined
-        ? curr.day === daysInMonth(curr.year, curr.month) - spec.lastDayOffset + 1
-        : spec.day.includes(curr.day);
-
-    if (!weekdayOk || !dayOk) {
-      curr = curr.add({ days: 1 }).with({ hour: 0, minute: 0, second: 0 });
-
-      continue;
-    }
-
-    if (!spec.hour.includes(curr.hour)) {
-      const nextHour = spec.hour.find(h => h > curr.hour) ?? spec.hour[0];
-
-      curr = (nextHour <= curr.hour ? curr.add({ days: 1 }) : curr).with({
-        hour: nextHour,
-        minute: 0,
-        second: 0,
-      });
-
-      continue;
-    }
-
-    if (!spec.minute.includes(curr.minute)) {
-      const nextMinute = spec.minute.find(m => m > curr.minute) ?? spec.minute[0];
-
-      curr = (nextMinute <= curr.minute ? curr.add({ hours: 1 }) : curr).with({
-        minute: nextMinute,
-        second: 0,
-      });
-
-      continue;
-    }
-
-    if (!spec.second.includes(curr.second)) {
-      const nextSecond = spec.second.find(s => s > curr.second) ?? spec.second[0];
-
-      curr = (nextSecond <= curr.second ? curr.add({ minutes: 1 }) : curr).with({
-        second: nextSecond,
-      });
-
-      continue;
-    }
-
-    return curr;
+    return weekdays === undefined || weekdays.has(dayOfWeek(year, month, day)) ? [day] : [];
   }
+
+  const days: number[] = [];
+
+  for (const day of spec.day) {
+    if (day < 1 || day > last) {
+      continue;
+    }
+
+    if (weekdays !== undefined && !weekdays.has(dayOfWeek(year, month, day))) {
+      continue;
+    }
+
+    days.push(day);
+  }
+
+  return days.sort((a, b) => a - b);
 }
 
 /**
@@ -482,6 +442,7 @@ export function* generator(expr: string, start: Temporal.PlainDateTime) {
   }
 
   const spec = parseSpec(tokens);
+  const ascend = (values: number[]) => [...values].sort((a, b) => a - b);
 
   const base = start.with({
     microsecond: 0,
@@ -489,12 +450,42 @@ export function* generator(expr: string, start: Temporal.PlainDateTime) {
     nanosecond: 0,
   });
 
-  let curr = base.add({ seconds: 1 });
-  let next = nextMatch(curr, spec);
-  while (next !== null) {
+  const ticker = createProcessor({
+    days: (year, month) => matchingDays(spec, year, month),
+    hours: ascend(spec.hour),
+    minutes: ascend(spec.minute),
+    months: ascend(spec.month),
+    seconds: ascend(spec.second),
+    years: ascend(spec.year),
+  });
+
+  // The generator yields instants strictly after `start`.
+  let cursor: Position = {
+    day: base.day,
+    hour: base.hour,
+    minute: base.minute,
+    month: base.month,
+    second: base.second + 1,
+    year: base.year,
+  };
+
+  while (true) {
+    const next = ticker.seek(cursor);
+
+    if (next === null) {
+      return;
+    }
+
     yield next;
-    curr = next.add({ seconds: 1 });
-    next = nextMatch(curr, spec);
+
+    cursor = {
+      day: next.day,
+      hour: next.hour,
+      minute: next.minute,
+      month: next.month,
+      second: next.second + 1,
+      year: next.year,
+    };
   }
 }
 
@@ -763,6 +754,8 @@ function dayToSystemd(token: string): string {
   return cronComponentToSystemd(token);
 }
 
+// probably the worst design I've written here.
+// Maybe need a revisit?
 export const SystemdParser: ScheduleParser = {
   convert(tokens: TokenMap, raw: string, from: ScheduleFormat) {
     if (from === 'systemd') {

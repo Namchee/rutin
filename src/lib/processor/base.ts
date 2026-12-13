@@ -13,17 +13,13 @@ import {
 } from './validator';
 
 interface Field {
-  /** Node kinds this field accepts. Defaults to plain arithmetic and `*`. */
   allow?: ReadonlySet<FieldNode['type']>;
   aliases?: Record<string, number>;
-  /** `lastDay` variants this field accepts. Defaults to both. */
   lastDayKinds?: ReadonlySet<LastDayKind>;
   max: number;
-  /** Highest legal `n` in `dow#n`. */
   maxOccurrence?: number;
   min: number;
   optional?: boolean;
-  /** Wildcard variants this field accepts. Defaults to `*` only. */
   wildcardKinds?: ReadonlySet<WildcardKind>;
 }
 
@@ -133,6 +129,113 @@ export const OneBasedDayToNumber = {
   wed: 4,
 };
 
+/**
+ * Day-of-week convention conversion.
+ *
+ * Dialects disagree on what day number 1 means, and `convert()` has to rewrite
+ * a token when moving between them. Two conventions exist: zero-based (`0` is
+ * Sunday, `7` is its synonym) and one-based (`1` is Sunday). Only conversion
+ * needs this; validation and iteration work on the dialect's own numbering.
+ */
+
+const PART_PATTERN = /^(\d+)(?:-(\d+))?(?:\/(\d+))?$/;
+
+interface Convention {
+  /** Whether a range that crosses Sunday has to be spelled out as a list. */
+  expandWrappedRange: boolean;
+  /** Map a value of the source convention onto the target convention. */
+  shift: (value: number) => number;
+}
+
+const TO_ONE_BASED: Convention = {
+  // 0 (Sun) -> 1, ..., 6 (Sat) -> 7, and 7 (Sun) -> 1.
+  expandWrappedRange: true,
+  shift: value => (value === 7 ? 1 : value + 1),
+};
+
+const TO_ZERO_BASED: Convention = {
+  // 1 (Sun) -> 0, ..., 7 (Sat) -> 6; 0 is already zero-based.
+  expandWrappedRange: false,
+  shift: value => (value === 0 ? 0 : value - 1),
+};
+
+/**
+ * Rewrite a day-of-week token into the target convention.
+ *
+ * @param {string} token Day-of-week expression
+ * @param {Convention} convention Target convention
+ * @returns {string} The expression in the target convention
+ */
+function shiftDayOfWeek(token: string, convention: Convention): string {
+  // `L`, `W` and `#` carry a day operand that must not be shifted, so the whole
+  // token is left alone.
+  if (token === '*' || /[LW#]/.test(token)) {
+    return token;
+  }
+
+  if (token === '?') {
+    return '*';
+  }
+
+  return token
+    .split(',')
+    .map(part => {
+      // `*/n` selects the same weekdays in both conventions.
+      if (part.startsWith('*/')) {
+        return part;
+      }
+
+      const match = PART_PATTERN.exec(part);
+      if (!match) {
+        return part;
+      }
+
+      const [, from, to, step] = match;
+      const start = convention.shift(Number(from));
+      const end = to === undefined ? undefined : convention.shift(Number(to));
+
+      // Shifting can flip a range (`6-7` -> `7-1`) where a range no longer
+      // means the same days, so those are spelled out instead.
+      if (convention.expandWrappedRange && end !== undefined && start > end) {
+        const stride = step === undefined ? 1 : Number(step);
+        const values: string[] = [];
+
+        for (let value = Number(from); value <= Number(to); value += stride) {
+          values.push(String(convention.shift(value)));
+        }
+
+        return values.join(',');
+      }
+
+      const suffix = step === undefined ? '' : `/${step}`;
+
+      return `${start}${end === undefined ? '' : `-${end}`}${suffix}`;
+    })
+    .join(',');
+}
+
+/**
+ * Shift a day-of-week expression from the zero-based to the one-based
+ * convention.
+ *
+ * @param {string} token Day-of-week expression to convert
+ * @returns {string} One-based day-of-week expression
+ */
+export function toOneBasedDayOfWeek(token: string): string {
+  return shiftDayOfWeek(token, TO_ONE_BASED);
+}
+
+/**
+ * Shift a day-of-week expression from the one-based to the zero-based
+ * convention.
+ *
+ * @param {string} token Day-of-week expression to convert
+ * @returns {string} Zero-based day-of-week expression
+ */
+export function toZeroBasedDayOfWeek(token: string): string {
+  return shiftDayOfWeek(token, TO_ZERO_BASED);
+}
+
 export const UnixLikeMacros: Record<string, string> = {
   '@annually': '0 0 1 1 *',
   '@daily': '0 0 * * *',
@@ -143,12 +246,42 @@ export const UnixLikeMacros: Record<string, string> = {
   '@yearly': '0 0 1 1 *',
 };
 
-interface Position {
+/**
+ * A point in time, as plain numbers.
+ *
+ * The ticker carries this instead of a `Temporal` object because advancing a
+ * `Temporal.PlainDateTime` costs two orders of magnitude more than incrementing
+ * a number.
+ */
+export interface Position {
   day: number;
   hour: number;
   minute: number;
   month: number;
+  /** Ignored, and reported as 0, when the domain has no `seconds`. */
+  second: number;
   year: number;
+}
+
+/**
+ * The laid-out domains a ticker ticks over.
+ *
+ * Every list must be ascending: the ticker advances each field with a binary
+ * search for the next allowed value.
+ */
+export interface TickDomain {
+  /**
+   * Matching days of a month, ascending. `null` means every day of the month
+   * matches, which lets the ticker skip the lookup entirely.
+   */
+  days: (year: number, month: number) => number[] | null;
+  hours: number[];
+  minutes: number[];
+  months: number[];
+  /** Omit to tick at minute granularity; the ticker then reports second 0. */
+  seconds?: number[];
+  /** Allowed years, ascending. Omit for an unconstrained year. */
+  years?: number[];
 }
 
 /**
@@ -196,14 +329,14 @@ function monthInfo(year: number, month: number): MonthInfo {
 }
 
 /**
- * Get the weekday of a date without constructing a `Temporal` object.
+ * Get the ISO weekday of a date without constructing a `Temporal` object.
  *
  * @param {number} year Year of the date
  * @param {number} month Month of the date
  * @param {number} day Day of the date
  * @returns {number} Numeric weekday representation, 1 = Monday
  */
-function fastDayOfWeek(year: number, month: number, day: number): number {
+export function weekdayOf(year: number, month: number, day: number): number {
   return ((monthInfo(year, month).firstDow - 1 + day - 1) % 7) + 1;
 }
 
@@ -309,47 +442,31 @@ function lowerBound(values: number[], target: number): number {
  * @param {boolean} isDowWild Whether the weekday is a wildcard
  * @returns {{ seek: (from: Position) => Temporal.PlainDateTime | null }} Ticker
  */
-function createProcessor(
-  ranges: Partial<Record<FieldName, number[]>>,
+/**
+ * Lay out the matching days of a cron day field.
+ *
+ * The matchers are the compiled `dayOfMonth` / `dayOfWeek` expressions; the
+ * plan is cached for the month being scanned, since the ticker only walks
+ * months forward.
+ *
+ * @param {CompiledDayField} dom Compiled date of month matchers
+ * @param {CompiledDayField} dow Compiled weekday matchers
+ * @param {boolean} isDomWild Whether the date of month is a wildcard
+ * @param {boolean} isDowWild Whether the weekday is a wildcard
+ * @returns {(year: number, month: number) => number[] | null} Day planner
+ */
+function createDayPlanner(
   dom: CompiledDayField,
   dow: CompiledDayField,
   isDomWild: boolean,
   isDowWild: boolean,
-): { seek: (from: Position) => Temporal.PlainDateTime | null } {
-  const months = ranges.month;
-  const hours = ranges.hour;
-  const minutes = ranges.minute;
-  const years = ranges.year;
-
-  // A ticker without a month, hour or minute domain can never match; the
-  // dialect tokenizer simply did not produce those fields.
-  if (!months || !hours || !minutes) {
-    return { seek: () => null };
+): (year: number, month: number) => number[] | null {
+  // Both wildcards means every day matches, so no plan is needed at all.
+  if (isDomWild && isDowWild) {
+    return () => null;
   }
 
-  const everyDay = isDomWild && isDowWild;
-
-  let plan: number[] = [];
-  let planKey = Number.NaN;
-
-  /**
-   * Lay out the matching days of a month.
-   *
-   * @param {number} year Year to plan
-   * @param {number} month Month to plan
-   * @returns {number[] | null} Sorted matching days, or `null` when every day matches
-   */
-  function daysOfMonth(year: number, month: number): number[] | null {
-    if (everyDay) {
-      return null;
-    }
-
-    const key = year * 12 + month;
-
-    if (key === planKey) {
-      return plan;
-    }
-
+  return (year, month) => {
     const days: number[] = [];
     const last = daysInMonth(year, month);
 
@@ -362,51 +479,76 @@ function createProcessor(
       }
     }
 
-    plan = days;
-    planKey = key;
-
     return days;
+  };
+}
+
+/**
+ * Create the ticker: the laid-out domains plus a position, no searching.
+ *
+ * `seek` snaps a position forward to the next matching instant. Each field is
+ * advanced to the first allowed value at or after the requested one, and an
+ * exhausted field carries into the field above it. One `Temporal` object is
+ * built per returned instant, instead of one per step.
+ *
+ * @param {TickDomain} domain Laid-out domains to tick over
+ * @returns {{ seek: (from: Position) => Temporal.PlainDateTime | null }} Ticker
+ */
+export function createProcessor(domain: TickDomain): {
+  seek: (from: Position) => Temporal.PlainDateTime | null;
+} {
+  const { days: planMonth, hours, minutes, months, seconds, years } = domain;
+
+  // The ticker only walks forward, so one slot is enough for the day plan.
+  let planKey = Number.NaN;
+  let plan: number[] | null = null;
+
+  function planDays(year: number, month: number): number[] | null {
+    const key = year * 12 + month;
+
+    if (key !== planKey) {
+      planKey = key;
+      plan = planMonth(year, month);
+    }
+
+    return plan;
   }
 
   return {
     seek(from: Position): Temporal.PlainDateTime | null {
-      let { day, hour, minute, month, year } = from;
+      let { day, hour, minute, month, second, year } = from;
 
       while (true) {
-        // Without a year field the calendar repeats every 400 years, so a
-        // schedule that cannot match within one cycle (e.g. `30 2`, February
-        // 30th) never will: stop instead of scanning to the year limit.
         if (!years && year - from.year > CALENDAR_CYCLE_YEARS) {
           return null;
         }
 
-        // Year: snap up to the next allowed year. Years do not repeat, so an
-        // exhausted list means there is no next match at all.
         if (years) {
-          const idx = lowerBound(years, year);
+          const yearIdx = lowerBound(years, year);
 
-          if (idx === -1) {
+          if (yearIdx === -1) {
             return null;
           }
 
-          if (years[idx] !== year) {
-            year = years[idx];
+          if (years[yearIdx] !== year) {
+            year = years[yearIdx];
             month = 1;
             day = 1;
             hour = 0;
             minute = 0;
+            second = 0;
 
             continue;
           }
         }
 
-        // Month: carry into the year once December is exhausted.
         if (month > 12) {
           year += 1;
           month = 1;
           day = 1;
           hour = 0;
           minute = 0;
+          second = 0;
 
           continue;
         }
@@ -419,6 +561,7 @@ function createProcessor(
           day = 1;
           hour = 0;
           minute = 0;
+          second = 0;
 
           continue;
         }
@@ -428,30 +571,23 @@ function createProcessor(
           day = 1;
           hour = 0;
           minute = 0;
+          second = 0;
         }
 
-        // Day: the domain is the laid out plan of the current month.
-        if (everyDay) {
+        // `null` means every day of the month matches.
+        const days = planDays(year, month);
+
+        if (days === null) {
           if (day > daysInMonth(year, month)) {
             month += 1;
             day = 1;
             hour = 0;
             minute = 0;
+            second = 0;
 
             continue;
           }
         } else {
-          const days = daysOfMonth(year, month);
-
-          if (!days || days.length === 0) {
-            month += 1;
-            day = 1;
-            hour = 0;
-            minute = 0;
-
-            continue;
-          }
-
           const dayIdx = lowerBound(days, day);
 
           if (dayIdx === -1) {
@@ -459,6 +595,7 @@ function createProcessor(
             day = 1;
             hour = 0;
             minute = 0;
+            second = 0;
 
             continue;
           }
@@ -467,16 +604,17 @@ function createProcessor(
             day = days[dayIdx];
             hour = 0;
             minute = 0;
+            second = 0;
           }
         }
 
-        // Hour: carry into the next day once the day is exhausted.
         const hourIdx = lowerBound(hours, hour);
 
         if (hourIdx === -1) {
           day += 1;
           hour = 0;
           minute = 0;
+          second = 0;
 
           continue;
         }
@@ -484,19 +622,46 @@ function createProcessor(
         if (hours[hourIdx] !== hour) {
           hour = hours[hourIdx];
           minute = 0;
+          second = 0;
         }
 
-        // Minute: carry into the next hour once the hour is exhausted.
         const minuteIdx = lowerBound(minutes, minute);
 
         if (minuteIdx === -1) {
           hour += 1;
           minute = 0;
+          second = 0;
 
           continue;
         }
 
-        return new Temporal.PlainDateTime(year, month, day, hour, minutes[minuteIdx], 0);
+        if (minutes[minuteIdx] !== minute) {
+          minute = minutes[minuteIdx];
+          second = 0;
+        }
+
+        // Only dialects whose fields reach down to seconds need this step.
+        if (seconds) {
+          const secondIdx = lowerBound(seconds, second);
+
+          if (secondIdx === -1) {
+            minute += 1;
+            second = 0;
+
+            continue;
+          }
+
+          second = seconds[secondIdx];
+        }
+
+        return new Temporal.PlainDateTime(
+          year,
+          month,
+          day,
+          hour,
+          minutes[minuteIdx],
+          seconds ? second : 0,
+        );
       }
     },
   };
@@ -507,7 +672,8 @@ function createProcessor(
  *
  * @param {Field} field Dialect definition of the field
  * @returns {FieldRule} Rule used to validate that field
- */ function toFieldRule(field: Field): FieldRule {
+ */
+function toFieldRule(field: Field): FieldRule {
   return {
     allow: field.allow ?? BASIC_NODES,
     lastDayKinds: field.lastDayKinds,
@@ -526,8 +692,6 @@ export function createScheduleParser({
   convert,
   isDoWZeroBased,
 }: ScheduleParserOptions) {
-  // Derived once: the field table is the single source of truth for bounds and
-  // for which node kinds each field accepts.
   const rules: Partial<Record<FieldName, FieldRule>> = {};
   for (const [name, field] of Object.entries(fields)) {
     rules[name as FieldName] = toFieldRule(field);
@@ -551,11 +715,13 @@ export function createScheduleParser({
         const newValue = v.value.replace(aliasPattern(aliases), m =>
           String(aliases[m.toLowerCase() as keyof typeof aliases]),
         );
+
         out[name as FieldName] = {
           position: [v.position[0], v.position[0] + newValue.length],
           value: newValue,
         };
       }
+
       return out;
     },
 
@@ -605,7 +771,7 @@ export function createScheduleParser({
 
       // Find shortest equivalent form
       const parts: string[] = [];
-      for (let i = 0; i < values.length;) {
+      for (let i = 0; i < values.length; ) {
         let j = i;
         while (j + 1 < values.length && values[j + 1] === values[j] + 1) {
           j++;
@@ -640,6 +806,7 @@ export function createScheduleParser({
           field === 'dom' ? 1 : 0,
           field === 'dom' ? 31 : 7,
         );
+
         // 0 and 7 are both Sunday
         const set = new Set(field === 'dow' ? values.map(d => this.toTemporalDow(d)) : values);
         const isNumeric = (y: number, m: number, d: number) => {
@@ -687,7 +854,7 @@ export function createScheduleParser({
     },
 
     /**
-     * Compile Date of Month expression to create date matching utilities.
+     * Compile Date expression to create date matching utilities.
      *
      * @param {string} expr Date of Month expression
      * @returns A `DayMatcher` object if the expression is not a wildcard.
@@ -797,7 +964,7 @@ export function createScheduleParser({
      * @returns {number} Numeric weekday representation
      */
     dayOfWeek(year: number, month: number, day: number): number {
-      return fastDayOfWeek(year, month, day);
+      return weekdayOf(year, month, day);
     },
 
     /**
@@ -903,7 +1070,17 @@ export function createScheduleParser({
         second: 0,
       });
 
-      const ticker = createProcessor(ranges, domCompiled, dowCompiled, isDomWild, isDowWild);
+      if (!ranges.month || !ranges.hour || !ranges.minute) {
+        return;
+      }
+
+      const ticker = createProcessor({
+        days: createDayPlanner(domCompiled, dowCompiled, isDomWild, isDowWild),
+        hours: ranges.hour,
+        minutes: ranges.minute,
+        months: ranges.month,
+        years: ranges.year,
+      });
 
       // The generator yields instants strictly after `start`.
       let cursor: Position = {
@@ -911,6 +1088,7 @@ export function createScheduleParser({
         hour: base.hour,
         minute: hasSeconds ? base.minute : base.minute + 1,
         month: base.month,
+        second: 0,
         year: base.year,
       };
 
@@ -946,6 +1124,8 @@ export function createScheduleParser({
           hour: matched.hour,
           minute: matched.minute + 1,
           month: matched.month,
+          // Seconds are enumerated by the caller, the ticker ticks by minute.
+          second: 0,
           year: matched.year,
         };
       }
@@ -961,7 +1141,7 @@ export function createScheduleParser({
      */
     lastDayOfWeekInMonth(year: number, month: number, dow: number): number {
       const { days } = monthInfo(year, month);
-      const offset = (fastDayOfWeek(year, month, days) - dow + 7) % 7;
+      const offset = (weekdayOf(year, month, days) - dow + 7) % 7;
 
       return days - offset;
     },
