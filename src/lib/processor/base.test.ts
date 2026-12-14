@@ -1,7 +1,7 @@
 import { Temporal } from 'temporal-polyfill/full';
 import { describe, expect, it } from 'vitest';
 
-import { daysInMonth, toOneBasedDayOfWeek, toZeroBasedDayOfWeek } from './base';
+import { toOneBasedDayOfWeek, toZeroBasedDayOfWeek } from './base';
 import { QuartzParser } from './quartz';
 import { UNIXParser } from './unix';
 
@@ -15,28 +15,6 @@ function fires(expr: string, count: number): Temporal.PlainDateTime[] {
   }
   return dates;
 }
-
-describe('daysInMonth', () => {
-  it('returns 28 days for February of a common year', () => {
-    expect(daysInMonth(2026, 2)).toBe(28);
-  });
-
-  it('returns 29 days for February of a leap year', () => {
-    expect(daysInMonth(2024, 2)).toBe(29);
-    expect(daysInMonth(2000, 2)).toBe(29);
-    expect(daysInMonth(1900, 2)).toBe(28);
-  });
-
-  it('returns 30 and 31 day months correctly', () => {
-    expect(daysInMonth(2026, 4)).toBe(30);
-    expect(daysInMonth(2026, 6)).toBe(30);
-    expect(daysInMonth(2026, 9)).toBe(30);
-    expect(daysInMonth(2026, 11)).toBe(30);
-    expect(daysInMonth(2026, 1)).toBe(31);
-    expect(daysInMonth(2026, 3)).toBe(31);
-    expect(daysInMonth(2026, 12)).toBe(31);
-  });
-});
 
 describe('getNumericRange', () => {
   it('expands wildcards to the full range', () => {

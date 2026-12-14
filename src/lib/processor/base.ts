@@ -3,6 +3,7 @@ import { Temporal } from 'temporal-polyfill/full';
 import type { FieldNode } from '@/types/lexer';
 import type { FieldName, NormalizedSchedule, ScheduleFormat, TokenMap } from '@/types/schedule';
 import { expandValues, parseExpression } from './expression';
+import { createTicker, daysInMonth, type Position, weekdayOf } from './ticker';
 import type { ScheduleParser } from './types';
 import {
   BASIC_NODES,
@@ -246,111 +247,6 @@ export const UnixLikeMacros: Record<string, string> = {
   '@yearly': '0 0 1 1 *',
 };
 
-/**
- * A point in time, as plain numbers.
- *
- * The ticker carries this instead of a `Temporal` object because advancing a
- * `Temporal.PlainDateTime` costs two orders of magnitude more than incrementing
- * a number.
- */
-export interface Position {
-  day: number;
-  hour: number;
-  minute: number;
-  month: number;
-  /** Ignored, and reported as 0, when the domain has no `seconds`. */
-  second: number;
-  year: number;
-}
-
-/**
- * The laid-out domains a ticker ticks over.
- *
- * Every list must be ascending: the ticker advances each field with a binary
- * search for the next allowed value.
- */
-export interface TickDomain {
-  /**
-   * Matching days of a month, ascending. `null` means every day of the month
-   * matches, which lets the ticker skip the lookup entirely.
-   */
-  days: (year: number, month: number) => number[] | null;
-  hours: number[];
-  minutes: number[];
-  months: number[];
-  /** Omit to tick at minute granularity; the ticker then reports second 0. */
-  seconds?: number[];
-  /** Allowed years, ascending. Omit for an unconstrained year. */
-  years?: number[];
-}
-
-/**
- * Length of a month and the weekday of its first day.
- */
-interface MonthInfo {
-  days: number;
-  firstDow: number;
-}
-
-const CALENDAR_CYCLE_YEARS = 100;
-
-const MONTH_CACHE_LIMIT = 4096;
-const monthCache = new Map<number, MonthInfo>();
-
-/**
- * Get cached facts about a month.
- *
- * @param {number} year Year of the month
- * @param {number} month Month, 1-indexed
- * @returns {MonthInfo} Length of the month and the weekday of day 1
- */
-function monthInfo(year: number, month: number): MonthInfo {
-  const key = year * 12 + month;
-  const cached = monthCache.get(key);
-
-  if (cached) {
-    return cached;
-  }
-
-  const first = Temporal.PlainDate.from({ day: 1, month, year });
-  const info: MonthInfo = { days: first.daysInMonth, firstDow: first.dayOfWeek };
-
-  if (monthCache.size >= MONTH_CACHE_LIMIT) {
-    const oldest = monthCache.keys().next().value;
-
-    if (oldest !== undefined) {
-      monthCache.delete(oldest);
-    }
-  }
-
-  monthCache.set(key, info);
-
-  return info;
-}
-
-/**
- * Get the ISO weekday of a date without constructing a `Temporal` object.
- *
- * @param {number} year Year of the date
- * @param {number} month Month of the date
- * @param {number} day Day of the date
- * @returns {number} Numeric weekday representation, 1 = Monday
- */
-export function weekdayOf(year: number, month: number, day: number): number {
-  return ((monthInfo(year, month).firstDow - 1 + day - 1) % 7) + 1;
-}
-
-/**
- * Get number of days in a certain month
- *
- * @param {number} year Current year
- * @param {number} month Current month
- * @returns {number} Number of day in that month
- */
-export function daysInMonth(year: number, month: number): number {
-  return monthInfo(year, month).days;
-}
-
 const aliasPatterns = new WeakMap<Record<string, number>, RegExp>();
 
 /**
@@ -409,40 +305,6 @@ function describe(value: string, isZeroBased: boolean): string {
 }
 
 /**
- * Find the first value that is greater than or equal to a target.
- *
- * @param {number[]} values Sorted, de-duplicated values of a field
- * @param {number} target Lower bound to satisfy
- * @returns {number} Index of the first such value, or `-1` when none fits
- */
-function lowerBound(values: number[], target: number): number {
-  let low = 0;
-  let high = values.length;
-
-  while (low < high) {
-    const mid = (low + high) >>> 1;
-
-    if (values[mid] < target) {
-      low = mid + 1;
-    } else {
-      high = mid;
-    }
-  }
-
-  return low < values.length ? low : -1;
-}
-
-/**
- * Create a base schedule processor with specified rules for dialect.
- *
- * @param {Partial<Record<FieldName, number[]>>} ranges Allowed values per field
- * @param {CompiledDayField} dom Compiled date of month matchers
- * @param {CompiledDayField} dow Compiled weekday matchers
- * @param {boolean} isDomWild Whether the date of month is a wildcard
- * @param {boolean} isDowWild Whether the weekday is a wildcard
- * @returns {{ seek: (from: Position) => Temporal.PlainDateTime | null }} Ticker
- */
-/**
  * Lay out the matching days of a cron day field.
  *
  * The matchers are the compiled `dayOfMonth` / `dayOfWeek` expressions; the
@@ -480,190 +342,6 @@ function createDayPlanner(
     }
 
     return days;
-  };
-}
-
-/**
- * Create the ticker: the laid-out domains plus a position, no searching.
- *
- * `seek` snaps a position forward to the next matching instant. Each field is
- * advanced to the first allowed value at or after the requested one, and an
- * exhausted field carries into the field above it. One `Temporal` object is
- * built per returned instant, instead of one per step.
- *
- * @param {TickDomain} domain Laid-out domains to tick over
- * @returns {{ seek: (from: Position) => Temporal.PlainDateTime | null }} Ticker
- */
-export function createProcessor(domain: TickDomain): {
-  seek: (from: Position) => Temporal.PlainDateTime | null;
-} {
-  const { days: planMonth, hours, minutes, months, seconds, years } = domain;
-
-  // The ticker only walks forward, so one slot is enough for the day plan.
-  let planKey = Number.NaN;
-  let plan: number[] | null = null;
-
-  function planDays(year: number, month: number): number[] | null {
-    const key = year * 12 + month;
-
-    if (key !== planKey) {
-      planKey = key;
-      plan = planMonth(year, month);
-    }
-
-    return plan;
-  }
-
-  return {
-    seek(from: Position): Temporal.PlainDateTime | null {
-      let { day, hour, minute, month, second, year } = from;
-
-      while (true) {
-        if (!years && year - from.year > CALENDAR_CYCLE_YEARS) {
-          return null;
-        }
-
-        if (years) {
-          const yearIdx = lowerBound(years, year);
-
-          if (yearIdx === -1) {
-            return null;
-          }
-
-          if (years[yearIdx] !== year) {
-            year = years[yearIdx];
-            month = 1;
-            day = 1;
-            hour = 0;
-            minute = 0;
-            second = 0;
-
-            continue;
-          }
-        }
-
-        if (month > 12) {
-          year += 1;
-          month = 1;
-          day = 1;
-          hour = 0;
-          minute = 0;
-          second = 0;
-
-          continue;
-        }
-
-        const monthIdx = lowerBound(months, month);
-
-        if (monthIdx === -1) {
-          year += 1;
-          month = 1;
-          day = 1;
-          hour = 0;
-          minute = 0;
-          second = 0;
-
-          continue;
-        }
-
-        if (months[monthIdx] !== month) {
-          month = months[monthIdx];
-          day = 1;
-          hour = 0;
-          minute = 0;
-          second = 0;
-        }
-
-        // `null` means every day of the month matches.
-        const days = planDays(year, month);
-
-        if (days === null) {
-          if (day > daysInMonth(year, month)) {
-            month += 1;
-            day = 1;
-            hour = 0;
-            minute = 0;
-            second = 0;
-
-            continue;
-          }
-        } else {
-          const dayIdx = lowerBound(days, day);
-
-          if (dayIdx === -1) {
-            month += 1;
-            day = 1;
-            hour = 0;
-            minute = 0;
-            second = 0;
-
-            continue;
-          }
-
-          if (days[dayIdx] !== day) {
-            day = days[dayIdx];
-            hour = 0;
-            minute = 0;
-            second = 0;
-          }
-        }
-
-        const hourIdx = lowerBound(hours, hour);
-
-        if (hourIdx === -1) {
-          day += 1;
-          hour = 0;
-          minute = 0;
-          second = 0;
-
-          continue;
-        }
-
-        if (hours[hourIdx] !== hour) {
-          hour = hours[hourIdx];
-          minute = 0;
-          second = 0;
-        }
-
-        const minuteIdx = lowerBound(minutes, minute);
-
-        if (minuteIdx === -1) {
-          hour += 1;
-          minute = 0;
-          second = 0;
-
-          continue;
-        }
-
-        if (minutes[minuteIdx] !== minute) {
-          minute = minutes[minuteIdx];
-          second = 0;
-        }
-
-        // Only dialects whose fields reach down to seconds need this step.
-        if (seconds) {
-          const secondIdx = lowerBound(seconds, second);
-
-          if (secondIdx === -1) {
-            minute += 1;
-            second = 0;
-
-            continue;
-          }
-
-          second = seconds[secondIdx];
-        }
-
-        return new Temporal.PlainDateTime(
-          year,
-          month,
-          day,
-          hour,
-          minutes[minuteIdx],
-          seconds ? second : 0,
-        );
-      }
-    },
   };
 }
 
@@ -1074,7 +752,7 @@ export function createScheduleParser({
         return;
       }
 
-      const ticker = createProcessor({
+      const ticker = createTicker({
         days: createDayPlanner(domCompiled, dowCompiled, isDomWild, isDowWild),
         hours: ranges.hour,
         minutes: ranges.minute,
@@ -1140,7 +818,7 @@ export function createScheduleParser({
      * @returns {number} Numeric representation of specified last day of week of the current month
      */
     lastDayOfWeekInMonth(year: number, month: number, dow: number): number {
-      const { days } = monthInfo(year, month);
+      const days = daysInMonth(year, month);
       const offset = (weekdayOf(year, month, days) - dow + 7) % 7;
 
       return days - offset;
@@ -1244,8 +922,8 @@ export function createScheduleParser({
      * value instead of Date
      */
     nthDayOfWeekInMonth(year: number, month: number, dow: number, n: number): number | null {
-      const { days, firstDow } = monthInfo(year, month);
-      const day = 1 + ((dow - firstDow + 7) % 7) + (n - 1) * 7;
+      const days = daysInMonth(year, month);
+      const day = 1 + ((dow - weekdayOf(year, month, 1) + 7) % 7) + (n - 1) * 7;
 
       return day <= days ? day : null;
     },

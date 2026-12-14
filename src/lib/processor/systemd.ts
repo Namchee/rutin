@@ -1,15 +1,9 @@
 import { toString as describeSchedule } from 'cronstrue';
 import { Temporal } from 'temporal-polyfill/full';
 import type { FieldName, NormalizedSchedule, ScheduleFormat, TokenMap } from '@/types/schedule';
-import {
-  createProcessor,
-  daysInMonth,
-  OneBasedDayToNumber,
-  type Position,
-  UnixLikeMacros,
-  weekdayOf,
-} from './base';
+import { OneBasedDayToNumber, UnixLikeMacros } from './base';
 import { QuartzParser } from './quartz';
+import { createTicker, daysInMonth, type Position, weekdayOf } from './ticker';
 
 import type { ScheduleParser, ValidationResult } from './types';
 
@@ -450,7 +444,7 @@ export function* generator(expr: string, start: Temporal.PlainDateTime) {
     nanosecond: 0,
   });
 
-  const ticker = createProcessor({
+  const ticker = createTicker({
     days: (year, month) => matchingDays(spec, year, month),
     hours: ascend(spec.hour),
     minutes: ascend(spec.minute),
