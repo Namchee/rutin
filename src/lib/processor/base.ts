@@ -305,6 +305,31 @@ function describe(value: string, isZeroBased: boolean): string {
 }
 
 /**
+ * Build the matcher of a plain numeric day field.
+ *
+ * `dayOfMonth` values are compared against the day itself, `dayOfWeek` values
+ * are shifted to `Temporal`'s convention first and compared against the
+ * weekday of the candidate date.
+ *
+ * @param {'dom' | 'dow'} field Which day field this matcher belongs to
+ * @param {number[]} values Allowed values, already in the field's convention
+ * @param {(value: number) => number} toTemporalDow Converts a `dow` value to `Temporal`'
+ * @param {(year: number, month: number, day: number) => number} dayOfWeek Weekday of a date
+ * @returns {DayMatcher} Matcher accepting the dates the field allows
+ */
+function numericDayMatcher(
+  field: 'dom' | 'dow',
+  values: number[],
+  toTemporalDow: (value: number) => number,
+  dayOfWeek: (year: number, month: number, day: number) => number,
+): DayMatcher {
+  // 0 and 7 are both Sunday.
+  const allowed = new Set(field === 'dow' ? values.map(toTemporalDow) : values);
+
+  return (year, month, day) => allowed.has(field === 'dom' ? day : dayOfWeek(year, month, day));
+}
+
+/**
  * Lay out the matching days of a cron day field.
  *
  * The matchers are the compiled `dayOfMonth` / `dayOfWeek` expressions; the
@@ -449,7 +474,7 @@ export function createScheduleParser({
 
       // Find shortest equivalent form
       const parts: string[] = [];
-      for (let i = 0; i < values.length;) {
+      for (let i = 0; i < values.length; ) {
         let j = i;
         while (j + 1 < values.length && values[j + 1] === values[j] + 1) {
           j++;
@@ -478,54 +503,35 @@ export function createScheduleParser({
      * for later iteration
      */
     compileDayField(token: string, field: 'dom' | 'dow'): CompiledDayField {
+      const min = field === 'dom' ? 1 : 0;
+      const max = field === 'dom' ? 31 : 7;
+      const dayOfWeekFn = this.dayOfWeek;
+      const toTemporalDow = this.toTemporalDow;
+
       if (!/[LW#]/.test(token)) {
-        const values = this.getNumericRange(
-          token,
-          field === 'dom' ? 1 : 0,
-          field === 'dom' ? 31 : 7,
-        );
+        const values = this.getNumericRange(token, min, max);
 
-        // 0 and 7 are both Sunday
-        const set = new Set(field === 'dow' ? values.map(d => this.toTemporalDow(d)) : values);
-        const isNumeric = (y: number, m: number, d: number) => {
-          if (field === 'dom') {
-            return set.has(d);
-          }
-
-          return set.has(this.dayOfWeek(y, m, d));
+        return {
+          hasSpecial: false,
+          matchers: [numericDayMatcher(field, values, toTemporalDow, dayOfWeekFn)],
         };
-
-        return { hasSpecial: false, matchers: [isNumeric] };
       }
 
-      const compileDOM = this.compileDOMToken.bind(this);
-      const compileDOW = this.compileDOWToken.bind(this);
-      const getNumericRange = this.getNumericRange;
-      const dayOfWeekFn = this.dayOfWeek;
-      const toTemporalDow = this.toTemporalDow.bind(this);
-      const compileOne = field === 'dom' ? compileDOM : compileDOW;
-      const parts = token.split(',');
+      const compileOne =
+        field === 'dom' ? this.compileDOMToken.bind(this) : this.compileDOWToken.bind(this);
       const matchers: DayMatcher[] = [];
 
-      for (const part of parts) {
+      for (const part of token.split(',')) {
         const special = compileOne(part);
+
         if (special) {
           matchers.push(special);
           continue;
         }
 
-        const values = getNumericRange(part, field === 'dom' ? 1 : 0, field === 'dom' ? 31 : 7);
-        // 0 and 7 are both Sunday
-        const set = new Set(field === 'dow' ? values.map(d => toTemporalDow(d)) : values);
-        const isNumeric = (y: number, m: number, d: number) => {
-          if (field === 'dom') {
-            return set.has(d);
-          }
+        const values = this.getNumericRange(part, min, max);
 
-          return set.has(dayOfWeekFn(y, m, d));
-        };
-
-        matchers.push(isNumeric);
+        matchers.push(numericDayMatcher(field, values, toTemporalDow, dayOfWeekFn));
       }
 
       return { hasSpecial: true, matchers };
@@ -708,8 +714,6 @@ export function createScheduleParser({
       start: Temporal.PlainDateTime,
     ): Generator<Temporal.PlainDateTime, unknown, unknown> {
       const tokens = this.applyAliases(tokenizer(expr));
-      const present = (n: FieldName) => tokens[n] !== undefined;
-
       if (Object.keys(tokens).length === 0) {
         return undefined;
       }
@@ -739,7 +743,7 @@ export function createScheduleParser({
       const isDomWild = ['*', '?'].includes(tokens.dayOfMonth?.value ?? '');
       const isDowWild = ['*', '?'].includes(tokens.dayOfWeek?.value ?? '');
 
-      const hasSeconds = present('second');
+      const hasSeconds = tokens.second !== undefined;
 
       if (!ranges.month || !ranges.hour || !ranges.minute) {
         return;

@@ -256,6 +256,20 @@ function parseWeekday(expr: string): number[] | undefined {
 }
 
 /**
+ * Copy a value list and sort it ascending.
+ *
+ * The ticker advances each field with a binary search, so every domain it is
+ * given has to be ordered. Systemd's own range expansion keeps insertion order
+ * (`3,2` stays `3,2`), hence the copy-and-sort.
+ *
+ * @param {number[]} values Values to order
+ * @returns {number[]} Ascending copy
+ */
+function ascending(values: number[]): number[] {
+  return [...values].sort((a, b) => a - b);
+}
+
+/**
  * Weekday of the given date in systemd's convention (Sun=1..Sat=7), matching
  * `OneBasedDayToNumber`. `Temporal.PlainDate.dayOfWeek` is Mon=1..Sun=7, so
  * shift it by one.
@@ -337,43 +351,78 @@ const FieldOrder: FieldName[] = ['dayOfWeek', 'date', 'time'];
  * @param {string} expr Expression to parse
  * @returns {TokenMap} Key-value store of token with their positions.
  */
+/**
+ * Whether a token looks like a `HH:MM(:SS)` time component.
+ */
+function isTimeToken(token: string): boolean {
+  return token.includes(':');
+}
+
+/**
+ * Whether a token looks like a `YYYY-MM-DD` or `YYYY-MM~N` date component.
+ */
+function isDateToken(token: string): boolean {
+  return /^\S+-\S+-\S+$/.test(token) || token.includes('~');
+}
+
+/**
+ * Whether a token looks like a weekday name, list or `..` range.
+ */
+function isWeekdayToken(token: string): boolean {
+  return (
+    DayToNumber[token.toLowerCase()] !== undefined ||
+    /^[a-z]+(?:\.\.[a-z]+)?(?:,[a-z]+)*$/i.test(token)
+  );
+}
+
+/**
+ * Attribute a token to a calendar component.
+ *
+ * @param {string} token Raw component
+ * @returns {FieldName | undefined} The component it belongs to, if recognised
+ */
+function classifyPart(token: string): FieldName | undefined {
+  if (isWeekdayToken(token)) {
+    return 'dayOfWeek';
+  }
+
+  if (isTimeToken(token)) {
+    return 'time';
+  }
+
+  if (isDateToken(token)) {
+    return 'date';
+  }
+
+  return undefined;
+}
+
+/**
+ * Character range of a raw component inside the expression.
+ *
+ * @param {string[]} raw Components of the expression
+ * @param {number} index Index of the component
+ * @returns {[number, number]} Start and end offset, end exclusive
+ */
+function positionOf(raw: string[], index: number): [number, number] {
+  let start = 0;
+
+  for (let i = 0; i < index; i++) {
+    start += raw[i].length + 1;
+  }
+
+  return [start, start + raw[index].length];
+}
+
 function tokenize(expr: string): TokenMap {
   const raw: string[] = Array.from(expr.matchAll(/\S+/g), match => match[0]);
   const tokens: TokenMap = {};
-
-  const isTime = (s: string) => s.includes(':');
-  const isDate = (s: string) => /^\S+-\S+-\S+$/.test(s) || s.includes('~');
-  const isWeekday = (s: string) =>
-    DayToNumber[s.toLowerCase()] !== undefined || /^[a-z]+(?:\.\.[a-z]+)?(?:,[a-z]+)*$/i.test(s);
-
-  const classify = (s: string): FieldName | undefined => {
-    if (isWeekday(s)) {
-      return 'dayOfWeek';
-    }
-    if (isTime(s)) {
-      return 'time';
-    }
-    if (isDate(s)) {
-      return 'date';
-    }
-
-    return undefined;
-  };
-
-  const position = (i: number): [number, number] => {
-    let start = 0;
-    for (let j = 0; j < i; j++) {
-      start += raw[j].length + 1;
-    }
-
-    return [start, start + raw[i].length];
-  };
 
   let lastOrderIndex = -1;
 
   for (let i = 0; i < raw.length; i++) {
     const part = raw[i];
-    const kind = classify(part);
+    const kind = classifyPart(part);
     if (kind === undefined) {
       throw new CalendarError(`Unrecognised calendar component: ${part}`, guessField(part));
     }
@@ -384,7 +433,7 @@ function tokenize(expr: string): TokenMap {
     }
 
     tokens[kind] = {
-      position: position(i),
+      position: positionOf(raw, i),
       value: part,
     };
 
@@ -436,15 +485,14 @@ export function* generator(expr: string, start: Temporal.PlainDateTime) {
   }
 
   const spec = parseSpec(tokens);
-  const ascend = (values: number[]) => [...values].sort((a, b) => a - b);
 
   const ticker = createTicker({
     days: (year, month) => matchingDays(spec, year, month),
-    hours: ascend(spec.hour),
-    minutes: ascend(spec.minute),
-    months: ascend(spec.month),
-    seconds: ascend(spec.second),
-    years: ascend(spec.year),
+    hours: ascending(spec.hour),
+    minutes: ascending(spec.minute),
+    months: ascending(spec.month),
+    seconds: ascending(spec.second),
+    years: ascending(spec.year),
   });
 
   let cursor: Position = {
@@ -633,6 +681,22 @@ function tokenizeCron(expr: string): TokenMap {
 }
 
 /**
+ * Shift a day-of-week value to a zero-based index, treating both `0` and `7`
+ * as Sunday.
+ *
+ * @param {number} value Day-of-week value in the source convention
+ * @param {boolean} zeroBased Whether the source counts Sunday as 0
+ * @returns {number} Day index, Sunday = 0
+ */
+function toDayIndex(value: number, zeroBased: boolean): number {
+  if (zeroBased) {
+    return value === 7 ? 0 : value;
+  }
+
+  return value === 0 ? 0 : value - 1;
+}
+
+/**
  * Expand a cron day-of-week token to sorted zero-based day indexes
  * using the source format's convention.
  *
@@ -649,8 +713,13 @@ function expandDowIndexes(token: string, from: ScheduleFormat): number[] | null 
 
   try {
     const values = getNumericRange(expr, zeroBased ? 0 : 1, 7);
-    const toIndex = (v: number) => (zeroBased ? (v === 7 ? 0 : v) : v === 0 ? 0 : v - 1);
-    return Array.from(new Set(values.map(toIndex))).sort((a, b) => a - b);
+    const indexes = new Set<number>();
+
+    for (const value of values) {
+      indexes.add(toDayIndex(value, zeroBased));
+    }
+
+    return Array.from(indexes).sort((a, b) => a - b);
   } catch {
     return null;
   }
@@ -678,7 +747,7 @@ function toWeekday(token: string | undefined, from: ScheduleFormat): string | un
   }
 
   const parts: string[] = [];
-  for (let i = 0; i < indexes.length;) {
+  for (let i = 0; i < indexes.length; ) {
     let j = i;
     while (j + 1 < indexes.length && indexes[j + 1] === indexes[j] + 1) {
       j++;
