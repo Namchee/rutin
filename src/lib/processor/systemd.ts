@@ -438,12 +438,6 @@ export function* generator(expr: string, start: Temporal.PlainDateTime) {
   const spec = parseSpec(tokens);
   const ascend = (values: number[]) => [...values].sort((a, b) => a - b);
 
-  const base = start.with({
-    microsecond: 0,
-    millisecond: 0,
-    nanosecond: 0,
-  });
-
   const ticker = createTicker({
     days: (year, month) => matchingDays(spec, year, month),
     hours: ascend(spec.hour),
@@ -453,14 +447,13 @@ export function* generator(expr: string, start: Temporal.PlainDateTime) {
     years: ascend(spec.year),
   });
 
-  // The generator yields instants strictly after `start`.
   let cursor: Position = {
-    day: base.day,
-    hour: base.hour,
-    minute: base.minute,
-    month: base.month,
-    second: base.second + 1,
-    year: base.year,
+    day: start.day,
+    hour: start.hour,
+    minute: start.minute,
+    month: start.month,
+    second: start.second + 1,
+    year: start.year,
   };
 
   while (true) {
@@ -685,7 +678,7 @@ function toWeekday(token: string | undefined, from: ScheduleFormat): string | un
   }
 
   const parts: string[] = [];
-  for (let i = 0; i < indexes.length; ) {
+  for (let i = 0; i < indexes.length;) {
     let j = i;
     while (j + 1 < indexes.length && indexes[j + 1] === indexes[j] + 1) {
       j++;

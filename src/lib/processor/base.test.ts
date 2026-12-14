@@ -388,6 +388,32 @@ describe('iterator: one-based DOW (Quartz/Amazon)', () => {
   });
 });
 
+describe('iterator: sub-second start', () => {
+  it('yields whole-second instants strictly after the start', () => {
+    const start = Temporal.PlainDateTime.from('2026-07-01T12:00:00.500');
+    const dates: string[] = [];
+
+    for (const at of QuartzParser.iterate('0,30 * * * * ?', start)) {
+      dates.push(at.toString());
+      if (dates.length >= 2) break;
+    }
+
+    expect(dates).toEqual(['2026-07-01T12:00:30', '2026-07-01T12:01:00']);
+  });
+
+  it('does not yield the instant the start sits on', () => {
+    const start = Temporal.PlainDateTime.from('2026-07-01T12:00:00.000');
+    const dates: string[] = [];
+
+    for (const at of QuartzParser.iterate('0,30 * * * * ?', start)) {
+      dates.push(at.toString());
+      if (dates.length >= 1) break;
+    }
+
+    expect(dates).toEqual(['2026-07-01T12:00:30']);
+  });
+});
+
 describe('iterator: unsatisfiable expressions', () => {
   it('terminates instead of looping forever on February 30th', () => {
     expect(fires('0 0 30 2 *', 1)).toEqual([]);

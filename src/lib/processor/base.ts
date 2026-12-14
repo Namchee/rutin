@@ -449,7 +449,7 @@ export function createScheduleParser({
 
       // Find shortest equivalent form
       const parts: string[] = [];
-      for (let i = 0; i < values.length; ) {
+      for (let i = 0; i < values.length;) {
         let j = i;
         while (j + 1 < values.length && values[j + 1] === values[j] + 1) {
           j++;
@@ -741,13 +741,6 @@ export function createScheduleParser({
 
       const hasSeconds = present('second');
 
-      const base = start.with({
-        microsecond: 0,
-        millisecond: 0,
-        nanosecond: 0,
-        second: 0,
-      });
-
       if (!ranges.month || !ranges.hour || !ranges.minute) {
         return;
       }
@@ -760,14 +753,13 @@ export function createScheduleParser({
         years: ranges.year,
       });
 
-      // The generator yields instants strictly after `start`.
       let cursor: Position = {
-        day: base.day,
-        hour: base.hour,
-        minute: hasSeconds ? base.minute : base.minute + 1,
-        month: base.month,
+        day: start.day,
+        hour: start.hour,
+        minute: hasSeconds ? start.minute : start.minute + 1,
+        month: start.month,
         second: 0,
-        year: base.year,
+        year: start.year,
       };
 
       while (true) {
@@ -778,15 +770,13 @@ export function createScheduleParser({
         }
 
         if (hasSeconds && ranges.second) {
-          // Only the first matched minute can contain instants at or before
-          // `base`; every later minute is already past it.
-          const pastBase = Temporal.PlainDateTime.compare(matched, base) > 0;
+          const pastStart = Temporal.PlainDateTime.compare(matched, start) > 0;
           const { day, hour, minute, month, year } = matched;
 
           for (const sec of ranges.second) {
             if (
-              !pastBase &&
-              Temporal.PlainDateTime.compare(matched.with({ second: sec }), base) <= 0
+              !pastStart &&
+              Temporal.PlainDateTime.compare(matched.with({ second: sec }), start) <= 0
             ) {
               continue;
             }
@@ -802,7 +792,6 @@ export function createScheduleParser({
           hour: matched.hour,
           minute: matched.minute + 1,
           month: matched.month,
-          // Seconds are enumerated by the caller, the ticker ticks by minute.
           second: 0,
           year: matched.year,
         };
