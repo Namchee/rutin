@@ -67,8 +67,8 @@ function TimezoneDrawer({ timezone, setTimezone }: Readonly<TimezoneSelectorProp
   return (
     <div class="flex items-center gap-2">
       <Drawer open={open()} onOpenChange={d => setOpen(d.open)}>
-        <DrawerTrigger class="flex h-8 w-32 items-center justify-between gap-1.5 rounded-md border border-separator p-2 font-normal transition-shadow focus:ring-accent focus:ring-offset-0">
-          <div class="i-lucide-globe size-4 shrink-0" />
+        <DrawerTrigger class="flex h-8 w-32 items-center justify-between rounded-md border border-separator p-2 font-normal transition-shadow focus:ring-accent focus:ring-offset-0">
+          <div class="i-lucide-globe mr-2 size-4 shrink-0 text-content-secondary" />
 
           <p class="truncate font-medium text-sm">{Timezones[timezone()].label}</p>
 
@@ -134,16 +134,16 @@ function TimezoneSelector({ timezone, setTimezone }: Readonly<TimezoneSelectorPr
         positioning={{
           placement: 'bottom-end',
         }}
-        class="flex items-center">
+        class="flex items-center gap-2">
         <SelectTrigger>
           <div class="i-lucide-globe mr-2 size-4 shrink-0 text-content-secondary" />
 
           <SelectValue
             class="h-fit w-20 truncate font-medium leading-none"
-            placeholder="Select dialect..."
+            placeholder="Select timezone..."
           />
 
-          <div class="i-lucide-chevron-down size-[14px] shrink-0 text-content-tertiary" />
+          <div class="i-lucide-chevron-down ml-auto size-3 shrink-0 text-content-tertiary" />
         </SelectTrigger>
 
         <SelectContent class="max-w-md">
