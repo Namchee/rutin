@@ -9,12 +9,16 @@
   },
   "format_on_save": "on",
   "formatter": "language_server",
-  "language_servers": [
-    "biome",
-    "package-version-server",
-    "json-language-server",
-    "vtsls",
-    "emmet-language-server",
-    "unocss-language-server"
-  ]
+  // Global list: applies only to languages that don't define their own
+  // `language_servers` list. Without "..." the default server set is fully
+  // replaced, so only `vtsls` remains eligible.
+  "language_servers": ["vtsls"],
+  "languages": {
+    "CSS": { "language_servers": ["biome"] },
+    "JavaScript": { "language_servers": ["vtsls", "biome"] },
+    "JSON": { "language_servers": ["biome"] },
+    "JSONC": { "language_servers": ["biome"] },
+    "TSX": { "language_servers": ["vtsls", "biome"] },
+    "TypeScript": { "language_servers": ["vtsls", "biome"] }
+  }
 }

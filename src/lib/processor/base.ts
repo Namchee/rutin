@@ -1,14 +1,27 @@
 import { toString as describeSchedule } from 'cronstrue';
 import { Temporal } from 'temporal-polyfill/full';
+import type { FieldNode } from '@/types/lexer';
 import type { FieldName, NormalizedSchedule, ScheduleFormat, TokenMap } from '@/types/schedule';
+import { expandValues, parseExpression } from './expression';
+import { createTicker, daysInMonth, type Position, weekdayOf } from './ticker';
 import type { ScheduleParser } from './types';
-import { isValidRange, isValidStep } from './validator';
+import {
+  BASIC_NODES,
+  type FieldRule,
+  type LastDayKind,
+  validateToken,
+  type WildcardKind,
+} from './validator';
 
 interface Field {
-  max: number;
-  min: number;
+  allow?: ReadonlySet<FieldNode['type']>;
   aliases?: Record<string, number>;
+  lastDayKinds?: ReadonlySet<LastDayKind>;
+  max: number;
+  maxOccurrence?: number;
+  min: number;
   optional?: boolean;
+  wildcardKinds?: ReadonlySet<WildcardKind>;
 }
 
 interface ConvertedExpression {
@@ -19,7 +32,6 @@ interface ConvertedExpression {
 interface ScheduleParserOptions {
   fields: Partial<Record<FieldName, Field>>;
   fieldOrder: FieldName[];
-  validators: Partial<Record<FieldName, (token: string) => boolean>>;
   tokenizer: (expr: string) => TokenMap;
   convert: (tokens: TokenMap, raw: string, from: ScheduleFormat) => ConvertedExpression;
   macros?: Record<string, string>;
@@ -31,6 +43,56 @@ type DayMatcher = (year: number, month: number, day: number) => boolean;
 interface CompiledDayField {
   matchers: DayMatcher[];
   hasSpecial: boolean;
+}
+
+/**
+ * Check whether any matcher accepts a date.
+ *
+ * Mirrors `Array.prototype.some`, without allocating a callback per day: this
+ * runs once per candidate day of every month scanned by the iterator.
+ *
+ * @param {DayMatcher[]} matchers Compiled matchers of a day field
+ * @param {number} year Year of the date
+ * @param {number} month Month of the date
+ * @param {number} day Day of the date
+ * @returns {boolean} `true` if at least one matcher accepts the date
+ */
+function matchesAny(matchers: DayMatcher[], year: number, month: number, day: number): boolean {
+  for (const matcher of matchers) {
+    if (matcher(year, month, day)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Memoize a per-month computation.
+ *
+ * Day matchers are called for every day of a month, while the value they
+ * compare against (`L`, `LW`, `nW`, `nL`, `n#k`, `L-n`) only changes per
+ * month. The iterator walks months in order, so a single slot is enough.
+ *
+ * @param {(year: number, month: number) => number} compute Monthly computation
+ * @returns {(year: number, month: number) => number} Memoized computation
+ */
+function monthly(
+  compute: (year: number, month: number) => number,
+): (year: number, month: number) => number {
+  let cacheKey = Number.NaN;
+  let cacheValue = 0;
+
+  return (year, month) => {
+    const key = year * 12 + month;
+
+    if (key !== cacheKey) {
+      cacheKey = key;
+      cacheValue = compute(year, month);
+    }
+
+    return cacheValue;
+  };
 }
 
 export const MonthToNumber = {
@@ -68,6 +130,113 @@ export const OneBasedDayToNumber = {
   wed: 4,
 };
 
+/**
+ * Day-of-week convention conversion.
+ *
+ * Dialects disagree on what day number 1 means, and `convert()` has to rewrite
+ * a token when moving between them. Two conventions exist: zero-based (`0` is
+ * Sunday, `7` is its synonym) and one-based (`1` is Sunday). Only conversion
+ * needs this; validation and iteration work on the dialect's own numbering.
+ */
+
+const PART_PATTERN = /^(\d+)(?:-(\d+))?(?:\/(\d+))?$/;
+
+interface Convention {
+  /** Whether a range that crosses Sunday has to be spelled out as a list. */
+  expandWrappedRange: boolean;
+  /** Map a value of the source convention onto the target convention. */
+  shift: (value: number) => number;
+}
+
+const TO_ONE_BASED: Convention = {
+  // 0 (Sun) -> 1, ..., 6 (Sat) -> 7, and 7 (Sun) -> 1.
+  expandWrappedRange: true,
+  shift: value => (value === 7 ? 1 : value + 1),
+};
+
+const TO_ZERO_BASED: Convention = {
+  // 1 (Sun) -> 0, ..., 7 (Sat) -> 6; 0 is already zero-based.
+  expandWrappedRange: false,
+  shift: value => (value === 0 ? 0 : value - 1),
+};
+
+/**
+ * Rewrite a day-of-week token into the target convention.
+ *
+ * @param {string} token Day-of-week expression
+ * @param {Convention} convention Target convention
+ * @returns {string} The expression in the target convention
+ */
+function shiftDayOfWeek(token: string, convention: Convention): string {
+  // `L`, `W` and `#` carry a day operand that must not be shifted, so the whole
+  // token is left alone.
+  if (token === '*' || /[LW#]/.test(token)) {
+    return token;
+  }
+
+  if (token === '?') {
+    return '*';
+  }
+
+  return token
+    .split(',')
+    .map(part => {
+      // `*/n` selects the same weekdays in both conventions.
+      if (part.startsWith('*/')) {
+        return part;
+      }
+
+      const match = PART_PATTERN.exec(part);
+      if (!match) {
+        return part;
+      }
+
+      const [, from, to, step] = match;
+      const start = convention.shift(Number(from));
+      const end = to === undefined ? undefined : convention.shift(Number(to));
+
+      // Shifting can flip a range (`6-7` -> `7-1`) where a range no longer
+      // means the same days, so those are spelled out instead.
+      if (convention.expandWrappedRange && end !== undefined && start > end) {
+        const stride = step === undefined ? 1 : Number(step);
+        const values: string[] = [];
+
+        for (let value = Number(from); value <= Number(to); value += stride) {
+          values.push(String(convention.shift(value)));
+        }
+
+        return values.join(',');
+      }
+
+      const suffix = step === undefined ? '' : `/${step}`;
+
+      return `${start}${end === undefined ? '' : `-${end}`}${suffix}`;
+    })
+    .join(',');
+}
+
+/**
+ * Shift a day-of-week expression from the zero-based to the one-based
+ * convention.
+ *
+ * @param {string} token Day-of-week expression to convert
+ * @returns {string} One-based day-of-week expression
+ */
+export function toOneBasedDayOfWeek(token: string): string {
+  return shiftDayOfWeek(token, TO_ONE_BASED);
+}
+
+/**
+ * Shift a day-of-week expression from the one-based to the zero-based
+ * convention.
+ *
+ * @param {string} token Day-of-week expression to convert
+ * @returns {string} Zero-based day-of-week expression
+ */
+export function toZeroBasedDayOfWeek(token: string): string {
+  return shiftDayOfWeek(token, TO_ZERO_BASED);
+}
+
 export const UnixLikeMacros: Record<string, string> = {
   '@annually': '0 0 1 1 *',
   '@daily': '0 0 * * *',
@@ -78,26 +247,159 @@ export const UnixLikeMacros: Record<string, string> = {
   '@yearly': '0 0 1 1 *',
 };
 
+const aliasPatterns = new WeakMap<Record<string, number>, RegExp>();
+
 /**
- * Get number of days in a certain month
+ * Get the substitution pattern of an alias table.
  *
- * @param {number} year Current year
- * @param {number} month Current month
- * @returns {number} Number of day in that month
+ * @param {Record<string, number>} aliases Alias table of a field
+ * @returns {RegExp} Global, case-insensitive alias pattern
  */
-export function daysInMonth(year: number, month: number): number {
-  return new Temporal.PlainDate(year, month, 1).add({ months: 1 }).subtract({ days: 1 }).day;
+function aliasPattern(aliases: Record<string, number>): RegExp {
+  const cached = aliasPatterns.get(aliases);
+
+  if (cached) {
+    return cached;
+  }
+
+  const pattern = new RegExp(`(${Object.keys(aliases).join('|')})`, 'gi');
+  aliasPatterns.set(aliases, pattern);
+
+  return pattern;
+}
+
+const DESCRIBE_CACHE_LIMIT = 256;
+const describeCache = new Map<string, string>();
+
+const RANGE_CACHE_LIMIT = 1024;
+const rangeCache = new Map<string, number[]>();
+
+/**
+ * Describe an expression, reusing previous results.
+ *
+ * @param {string} value Normalized expression
+ * @param {boolean} isZeroBased Whether day of week starts at 0
+ * @returns {string} Human readable description
+ */
+function describe(value: string, isZeroBased: boolean): string {
+  const key = `${isZeroBased ? 1 : 0}:${value}`;
+  const cached = describeCache.get(key);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const descriptor = describeSchedule(value, { dayOfWeekStartIndexZero: isZeroBased });
+
+  if (describeCache.size >= DESCRIBE_CACHE_LIMIT) {
+    const oldest = describeCache.keys().next().value;
+
+    if (oldest !== undefined) {
+      describeCache.delete(oldest);
+    }
+  }
+
+  describeCache.set(key, descriptor);
+
+  return descriptor;
+}
+
+/**
+ * Build the matcher of a plain numeric day field.
+ *
+ * `dayOfMonth` values are compared against the day itself, `dayOfWeek` values
+ * are shifted to `Temporal`'s convention first and compared against the
+ * weekday of the candidate date.
+ *
+ * @param {'dom' | 'dow'} field Which day field this matcher belongs to
+ * @param {number[]} values Allowed values, already in the field's convention
+ * @param {(value: number) => number} toTemporalDow Converts a `dow` value to `Temporal`'
+ * @param {(year: number, month: number, day: number) => number} dayOfWeek Weekday of a date
+ * @returns {DayMatcher} Matcher accepting the dates the field allows
+ */
+function numericDayMatcher(
+  field: 'dom' | 'dow',
+  values: number[],
+  toTemporalDow: (value: number) => number,
+  dayOfWeek: (year: number, month: number, day: number) => number,
+): DayMatcher {
+  // 0 and 7 are both Sunday.
+  const allowed = new Set(field === 'dow' ? values.map(toTemporalDow) : values);
+
+  return (year, month, day) => allowed.has(field === 'dom' ? day : dayOfWeek(year, month, day));
+}
+
+/**
+ * Lay out the matching days of a cron day field.
+ *
+ * The matchers are the compiled `dayOfMonth` / `dayOfWeek` expressions; the
+ * plan is cached for the month being scanned, since the ticker only walks
+ * months forward.
+ *
+ * @param {CompiledDayField} dom Compiled date of month matchers
+ * @param {CompiledDayField} dow Compiled weekday matchers
+ * @param {boolean} isDomWild Whether the date of month is a wildcard
+ * @param {boolean} isDowWild Whether the weekday is a wildcard
+ * @returns {(year: number, month: number) => number[] | null} Day planner
+ */
+function createDayPlanner(
+  dom: CompiledDayField,
+  dow: CompiledDayField,
+  isDomWild: boolean,
+  isDowWild: boolean,
+): (year: number, month: number) => number[] | null {
+  // Both wildcards means every day matches, so no plan is needed at all.
+  if (isDomWild && isDowWild) {
+    return () => null;
+  }
+
+  return (year, month) => {
+    const days: number[] = [];
+    const last = daysInMonth(year, month);
+
+    for (let day = 1; day <= last; day++) {
+      const domMatch = matchesAny(dom.matchers, year, month, day);
+      const dowMatch = matchesAny(dow.matchers, year, month, day);
+
+      if (isDomWild || isDowWild ? domMatch && dowMatch : domMatch || dowMatch) {
+        days.push(day);
+      }
+    }
+
+    return days;
+  };
+}
+
+/**
+ * Derive the validation rule of a field from its dialect definition.
+ *
+ * @param {Field} field Dialect definition of the field
+ * @returns {FieldRule} Rule used to validate that field
+ */
+function toFieldRule(field: Field): FieldRule {
+  return {
+    allow: field.allow ?? BASIC_NODES,
+    lastDayKinds: field.lastDayKinds,
+    max: field.max,
+    maxOccurrence: field.maxOccurrence,
+    min: field.min,
+    wildcardKinds: field.wildcardKinds,
+  };
 }
 
 export function createScheduleParser({
   fields,
   fieldOrder,
-  validators,
   macros,
   tokenizer,
   convert,
   isDoWZeroBased,
 }: ScheduleParserOptions) {
+  const rules: Partial<Record<FieldName, FieldRule>> = {};
+  for (const [name, field] of Object.entries(fields)) {
+    rules[name as FieldName] = toFieldRule(field);
+  }
+
   return {
     applyAliases(tokens: TokenMap): TokenMap {
       const out: TokenMap = {};
@@ -113,15 +415,16 @@ export function createScheduleParser({
         }
 
         const aliases = def.aliases;
-        const regex = new RegExp(`(${Object.keys(aliases).join('|')})`, 'gi');
-        const newValue = v.value.replace(regex, m =>
+        const newValue = v.value.replace(aliasPattern(aliases), m =>
           String(aliases[m.toLowerCase() as keyof typeof aliases]),
         );
+
         out[name as FieldName] = {
           position: [v.position[0], v.position[0] + newValue.length],
           value: newValue,
         };
       }
+
       return out;
     },
 
@@ -143,8 +446,9 @@ export function createScheduleParser({
 
       // names -> numbers
       if (aliases) {
-        const regex = new RegExp(`(${Object.keys(aliases).join('|')})`, 'gi');
-        t = t.replace(regex, m => String(aliases[m.toLowerCase() as keyof typeof aliases]));
+        t = t.replace(aliasPattern(aliases), m =>
+          String(aliases[m.toLowerCase() as keyof typeof aliases]),
+        );
       }
 
       if (t === '?') {
@@ -199,60 +503,42 @@ export function createScheduleParser({
      * for later iteration
      */
     compileDayField(token: string, field: 'dom' | 'dow'): CompiledDayField {
+      const min = field === 'dom' ? 1 : 0;
+      const max = field === 'dom' ? 31 : 7;
+      const dayOfWeekFn = this.dayOfWeek;
+      const toTemporalDow = this.toTemporalDow;
+
       if (!/[LW#]/.test(token)) {
-        const values = this.getNumericRange(
-          token,
-          field === 'dom' ? 1 : 0,
-          field === 'dom' ? 31 : 7,
-        );
-        // 0 and 7 are both Sunday
-        const set = new Set(field === 'dow' ? values.map(d => this.toTemporalDow(d)) : values);
-        const isNumeric = (y: number, m: number, d: number) => {
-          if (field === 'dom') {
-            return set.has(d);
-          }
+        const values = this.getNumericRange(token, min, max);
 
-          return set.has(this.dayOfWeek(y, m, d));
+        return {
+          hasSpecial: false,
+          matchers: [numericDayMatcher(field, values, toTemporalDow, dayOfWeekFn)],
         };
-
-        return { hasSpecial: false, matchers: [isNumeric] };
       }
 
-      const compileDOM = this.compileDOMToken.bind(this);
-      const compileDOW = this.compileDOWToken.bind(this);
-      const getNumericRange = this.getNumericRange;
-      const dayOfWeekFn = this.dayOfWeek;
-      const toTemporalDow = this.toTemporalDow.bind(this);
-      const compileOne = field === 'dom' ? compileDOM : compileDOW;
-      const parts = token.split(',');
+      const compileOne =
+        field === 'dom' ? this.compileDOMToken.bind(this) : this.compileDOWToken.bind(this);
       const matchers: DayMatcher[] = [];
 
-      for (const part of parts) {
+      for (const part of token.split(',')) {
         const special = compileOne(part);
+
         if (special) {
           matchers.push(special);
           continue;
         }
 
-        const values = getNumericRange(part, field === 'dom' ? 1 : 0, field === 'dom' ? 31 : 7);
-        // 0 and 7 are both Sunday
-        const set = new Set(field === 'dow' ? values.map(d => toTemporalDow(d)) : values);
-        const isNumeric = (y: number, m: number, d: number) => {
-          if (field === 'dom') {
-            return set.has(d);
-          }
+        const values = this.getNumericRange(part, min, max);
 
-          return set.has(dayOfWeekFn(y, m, d));
-        };
-
-        matchers.push(isNumeric);
+        matchers.push(numericDayMatcher(field, values, toTemporalDow, dayOfWeekFn));
       }
 
       return { hasSpecial: true, matchers };
     },
 
     /**
-     * Compile Date of Month expression to create date matching utilities.
+     * Compile Date expression to create date matching utilities.
      *
      * @param {string} expr Date of Month expression
      * @returns A `DayMatcher` object if the expression is not a wildcard.
@@ -263,25 +549,34 @@ export function createScheduleParser({
       const nearestWeekdayToDay = this.nearestWeekdayToDay.bind(this);
 
       if (expr === 'L') {
-        return (y, m, d) => d === daysInMonth(y, m);
+        const lastDay = monthly(daysInMonth);
+
+        return (y, m, d) => d === lastDay(y, m);
       }
 
       if (expr === 'LW') {
-        return (y, m, d) => d === lastWeekdayOfMonth(y, m);
+        const lastWeekday = monthly(lastWeekdayOfMonth);
+
+        return (y, m, d) => d === lastWeekday(y, m);
       }
 
       const w = /^(\d+)W$/.exec(expr);
       if (w) {
         const target = Number(w[1]);
-        return (y, m, d) => d === nearestWeekdayToDay(y, m, target);
+        const nearest = monthly((y, m) => nearestWeekdayToDay(y, m, target));
+
+        return (y, m, d) => d === nearest(y, m);
       }
 
       const lx = /^L-(\d+)$/.exec(expr);
       if (lx) {
         const n = Number(lx[1]);
+        const target = monthly((y, m) => daysInMonth(y, m) - n);
+
         return (y, m, d) => {
-          const target = daysInMonth(y, m) - n;
-          return d === target && target >= 1;
+          const day = target(y, m);
+
+          return d === day && day >= 1;
         };
       }
 
@@ -308,18 +603,24 @@ export function createScheduleParser({
       const l = /^(\d+)L$/.exec(token);
       if (l) {
         const dow = this.toTemporalDow(Number(l[1]));
-        return (y, m, d) => d === lastDayOfWeekInMonth(y, m, dow);
+        const lastDow = monthly((y, m) => lastDayOfWeekInMonth(y, m, dow));
+
+        return (y, m, d) => d === lastDow(y, m);
       }
       const w = /^(\d+)W$/.exec(token);
       if (w) {
         const target = Number(w[1]);
-        return (y, m, d) => d === nearestWeekdayToDay(y, m, target);
+        const nearest = monthly((y, m) => nearestWeekdayToDay(y, m, target));
+
+        return (y, m, d) => d === nearest(y, m);
       }
       const hash = /^(\d+)#(\d+)$/.exec(token);
       if (hash) {
         const dow = this.toTemporalDow(Number(hash[1]));
         const n = Number(hash[2]);
-        return (y, m, d) => d === nthDayOfWeekInMonth(y, m, dow, n);
+        const nth = monthly((y, m) => nthDayOfWeekInMonth(y, m, dow, n) ?? -1);
+
+        return (y, m, d) => d === nth(y, m);
       }
 
       // L-x
@@ -347,7 +648,7 @@ export function createScheduleParser({
      * @returns {number} Numeric weekday representation
      */
     dayOfWeek(year: number, month: number, day: number): number {
-      return Temporal.PlainDate.from({ day, month, year }).dayOfWeek;
+      return weekdayOf(year, month, day);
     },
 
     /**
@@ -362,67 +663,32 @@ export function createScheduleParser({
      * @returns {number[]} Valid numerical range of the token
      */
     getNumericRange(token: string, min: number, max: number): number[] {
-      const ranges = new Set<number>();
+      const key = `${min}:${max}:${token}`;
+      const cached = rangeCache.get(key);
 
-      const subTokens = token.split(',');
+      if (cached) {
+        return cached;
+      }
 
-      for (const t of subTokens) {
-        if (/^\d+$/.test(t)) {
-          ranges.add(Number(t));
+      const node = parseExpression(token);
+      const values = node ? expandValues(node, { max, min }) : undefined;
 
-          continue;
-        }
-
-        // wildcard, return all
-        if (['*', '?'].includes(t)) {
-          for (let i = min; i <= max; i++) {
-            ranges.add(i);
-          }
-
-          continue;
-        }
-
-        if (isValidStep(t, min, max)) {
-          const [possiblyRange, step] = t.split('/');
-          const s = Number(step);
-
-          let start = min;
-          let end = max;
-
-          // if the first token is range, use that as lower-upper bound
-          if (isValidRange(possiblyRange, min, max)) {
-            const [lo, hi] = possiblyRange.split('-');
-            start = Number(lo);
-            end = Number(hi);
-          } else if (!Number.isNaN(Number(possiblyRange))) {
-            start = Number(possiblyRange);
-          }
-
-          while (start <= end) {
-            ranges.add(start);
-            start += s;
-          }
-
-          continue;
-        }
-
-        if (isValidRange(t, min, max)) {
-          const [lo, hi] = t.split('-');
-          let start = Number(lo);
-          const end = Number(hi);
-
-          while (start <= end) {
-            ranges.add(start);
-            start++;
-          }
-
-          continue;
-        }
-
+      if (!values) {
         throw new Error('Schedule expression is not valid!');
       }
 
-      return Array.from(ranges).sort((a, b) => a - b);
+      if (rangeCache.size >= RANGE_CACHE_LIMIT) {
+        const oldest = rangeCache.keys().next().value;
+
+        if (oldest !== undefined) {
+          rangeCache.delete(oldest);
+        }
+      }
+
+      // Shared across callers: treat the returned values as read-only.
+      rangeCache.set(key, values);
+
+      return values;
     },
 
     /**
@@ -448,8 +714,6 @@ export function createScheduleParser({
       start: Temporal.PlainDateTime,
     ): Generator<Temporal.PlainDateTime, unknown, unknown> {
       const tokens = this.applyAliases(tokenizer(expr));
-      const present = (n: FieldName) => tokens[n] !== undefined;
-
       if (Object.keys(tokens).length === 0) {
         return undefined;
       }
@@ -479,47 +743,62 @@ export function createScheduleParser({
       const isDomWild = ['*', '?'].includes(tokens.dayOfMonth?.value ?? '');
       const isDowWild = ['*', '?'].includes(tokens.dayOfWeek?.value ?? '');
 
-      const hasSeconds = present('second');
+      const hasSeconds = tokens.second !== undefined;
 
-      const base = start.with({
-        microsecond: 0,
-        millisecond: 0,
-        nanosecond: 0,
-        second: 0,
+      if (!ranges.month || !ranges.hour || !ranges.minute) {
+        return;
+      }
+
+      const ticker = createTicker({
+        days: createDayPlanner(domCompiled, dowCompiled, isDomWild, isDowWild),
+        hours: ranges.hour,
+        minutes: ranges.minute,
+        months: ranges.month,
+        years: ranges.year,
       });
 
-      let curr = hasSeconds ? base.add({ seconds: 1 }) : base.add({ minutes: 1, seconds: 0 });
+      let cursor: Position = {
+        day: start.day,
+        hour: start.hour,
+        minute: hasSeconds ? start.minute : start.minute + 1,
+        month: start.month,
+        second: 0,
+        year: start.year,
+      };
 
       while (true) {
-        const matched = this.nextMatch(
-          curr,
-          ranges,
-          domCompiled,
-          dowCompiled,
-          isDomWild,
-          isDowWild,
-        );
+        const matched = ticker.seek(cursor);
 
         if (matched === null) {
           return;
         }
 
         if (hasSeconds && ranges.second) {
-          const seconds = [...ranges.second].sort((a, b) => a - b);
-          for (const sec of seconds) {
-            const candidate = matched.with({ second: sec });
-            if (Temporal.PlainDateTime.compare(candidate, base) <= 0) {
+          const pastStart = Temporal.PlainDateTime.compare(matched, start) > 0;
+          const { day, hour, minute, month, year } = matched;
+
+          for (const sec of ranges.second) {
+            if (
+              !pastStart &&
+              Temporal.PlainDateTime.compare(matched.with({ second: sec }), start) <= 0
+            ) {
               continue;
             }
 
-            yield candidate;
+            yield new Temporal.PlainDateTime(year, month, day, hour, minute, sec);
           }
-
-          curr = matched.add({ minutes: 1, seconds: 0 });
         } else {
           yield matched;
-          curr = matched.add({ minutes: 1, seconds: 0 });
         }
+
+        cursor = {
+          day: matched.day,
+          hour: matched.hour,
+          minute: matched.minute + 1,
+          month: matched.month,
+          second: 0,
+          year: matched.year,
+        };
       }
     },
 
@@ -532,14 +811,10 @@ export function createScheduleParser({
      * @returns {number} Numeric representation of specified last day of week of the current month
      */
     lastDayOfWeekInMonth(year: number, month: number, dow: number): number {
-      const last = daysInMonth(year, month);
-      for (let d = last; d >= 1; d--) {
-        if (this.dayOfWeek(year, month, d) === dow) {
-          return d;
-        }
-      }
+      const days = daysInMonth(year, month);
+      const offset = (weekdayOf(year, month, days) - dow + 7) % 7;
 
-      return last;
+      return days - offset;
     },
 
     /**
@@ -583,89 +858,6 @@ export function createScheduleParser({
         return day === last ? day - 2 : day + 1;
       }
       return day;
-    },
-
-    /**
-     * Find next date time that matches the current expression.
-     *
-     * Works in *named fields* (minute, hour, month), not positions.
-     *
-     * @param {Temporal.PlainDateTime} curr Current date time
-     * @param {Partial<Record<FieldName, number[]>>} ranges Valid time range per field
-     * @param {CompiledDayField} dom Date of month matcher
-     * @param {CompiledDayField} dow Weekday matcher
-     * @param {boolean} isDomWild Whether or not the date of month is a wildcard
-     * @param {boolean} isDowWild Whether or not the weekday is a wildcard
-     * @returns {Temporal.PlainDateTime} Next matched date time.
-     */
-    nextMatch(
-      curr: Temporal.PlainDateTime,
-      ranges: Partial<Record<FieldName, number[]>>,
-      dom: CompiledDayField,
-      dow: CompiledDayField,
-      isDomWild: boolean,
-      isDowWild: boolean,
-    ): Temporal.PlainDateTime | null {
-      const monthRange = ranges.month;
-      const hourRange = ranges.hour;
-      const minuteRange = ranges.minute;
-      if (!monthRange || !hourRange || !minuteRange) {
-        return null;
-      }
-
-      while (true) {
-        if (ranges.year && !ranges.year.includes(curr.year)) {
-          const nextYear = ranges.year.find(y => y > curr.year);
-
-          // Years do not repeat: once every allowed year is behind us, there
-          // is no next match.
-          if (nextYear === undefined) {
-            return null;
-          }
-
-          curr = curr.with({ day: 1, hour: 0, minute: 0, month: 1, second: 0, year: nextYear });
-
-          continue;
-        }
-
-        if (!monthRange.includes(curr.month)) {
-          const nextMonth = monthRange.find(m => m > curr.month) ?? monthRange[0];
-          const year = nextMonth <= curr.month ? curr.year + 1 : curr.year;
-          curr = curr.with({ day: 1, hour: 0, minute: 0, month: nextMonth, second: 0, year });
-
-          continue;
-        }
-
-        const domMatch = dom.matchers.some(m => m(curr.year, curr.month, curr.day));
-        const dowMatch = dow.matchers.some(m => m(curr.year, curr.month, curr.day));
-        const dateValid = isDomWild || isDowWild ? domMatch && dowMatch : domMatch || dowMatch;
-        if (!dateValid) {
-          curr = curr.add({ days: 1 }).with({ hour: 0, minute: 0, second: 0 });
-          continue;
-        }
-
-        if (!hourRange.includes(curr.hour)) {
-          const nextHour = hourRange.find(h => h > curr.hour) ?? hourRange[0];
-          curr = (nextHour <= curr.hour ? curr.add({ days: 1 }) : curr).with({
-            hour: nextHour,
-            minute: 0,
-            second: 0,
-          });
-
-          continue;
-        }
-
-        if (!minuteRange.includes(curr.minute)) {
-          const nextMin = minuteRange.find(m => m > curr.minute) ?? minuteRange[0];
-          curr = (nextMin <= curr.minute ? curr.add({ hours: 1 }) : curr).with({
-            minute: nextMin,
-            second: 0,
-          });
-          continue;
-        }
-
-        return curr;
-      }
     },
 
     /**
@@ -723,18 +915,10 @@ export function createScheduleParser({
      * value instead of Date
      */
     nthDayOfWeekInMonth(year: number, month: number, dow: number, n: number): number | null {
-      let count = 0;
-      const last = daysInMonth(year, month);
-      for (let d = 1; d <= last; d++) {
-        if (this.dayOfWeek(year, month, d) === dow) {
-          count++;
-          if (count === n) {
-            return d;
-          }
-        }
-      }
+      const days = daysInMonth(year, month);
+      const day = 1 + ((dow - weekdayOf(year, month, 1) + 7) % 7) + (n - 1) * 7;
 
-      return null;
+      return day <= days ? day : null;
     },
 
     process(expr: string): ReturnType<ScheduleParser['process']> {
@@ -744,10 +928,10 @@ export function createScheduleParser({
       if (trimmedExpr.startsWith('@') && macros) {
         // it's complete
         if (trimmedExpr in macros) {
+          const normalized = this.normalize(expr);
+
           return {
-            descriptor: describeSchedule(this.normalize(expr).value, {
-              dayOfWeekStartIndexZero: isDoWZeroBased,
-            }),
+            descriptor: describe(normalized.value, isDoWZeroBased),
             generator: this.iterate(macros[trimmedExpr], Temporal.Now.plainDateTimeISO()),
             normal: false,
             status: 'valid',
@@ -786,10 +970,15 @@ export function createScheduleParser({
       const error: FieldName[] = [];
 
       for (const [token, v] of Object.entries(normalizedTokens)) {
-        const fn = validators[token as FieldName];
+        const fieldName = token as FieldName;
+        const rule = rules[fieldName];
 
-        if (fn && !fn(v.value)) {
-          error.push(token as FieldName);
+        if (!rule) {
+          continue;
+        }
+
+        if (validateToken(fieldName, v.value, rule).length > 0) {
+          error.push(fieldName);
         }
       }
 
@@ -825,13 +1014,16 @@ export function createScheduleParser({
         };
       }
 
+      // Normalize once: both the `normal` flag and the descriptor need it, and
+      // it is the most expensive step after `cronstrue`.
+      const normalized = this.normalize(trimmedExpr);
+      const normal = normalized.value === trimmedExpr;
+
       try {
         return {
-          descriptor: describeSchedule(this.normalize(expr).value, {
-            dayOfWeekStartIndexZero: isDoWZeroBased,
-          }),
+          descriptor: describe(normalized.value, isDoWZeroBased),
           generator: this.iterate(trimmedExpr, Temporal.Now.plainDateTimeISO()),
-          normal: this.isNormal(trimmedExpr),
+          normal,
           status: 'valid',
           tokens,
         };
@@ -839,7 +1031,7 @@ export function createScheduleParser({
       } catch {
         return {
           error: [],
-          normal: this.isNormal(trimmedExpr),
+          normal,
           status: 'invalid',
           tokens,
         };

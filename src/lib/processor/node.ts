@@ -1,9 +1,18 @@
 import type { ScheduleFormat, TokenMap } from '@/types/schedule';
-
-import { createScheduleParser, MonthToNumber, UnixLikeMacros, ZeroBasedDayToNumber } from './base';
+import {
+  createScheduleParser,
+  MonthToNumber,
+  toZeroBasedDayOfWeek,
+  UnixLikeMacros,
+  ZeroBasedDayToNumber,
+} from './base';
 import { decomposeSystemdTokens } from './systemd';
-import { createTokenValidator } from './validator';
-import { toZeroBasedDayOfWeek } from './weekday-lib';
+import {
+  DAY_OF_MONTH_NODES,
+  DAY_OF_WEEK_NODES,
+  LAST_DAY_ONLY,
+  STAR_OR_QUESTION,
+} from './validator';
 
 function tokenizer(expr: string) {
   const tokens = Array.from(expr.trim().matchAll(/\S+/g), match => ({
@@ -11,31 +20,36 @@ function tokenizer(expr: string) {
     value: match[0],
   }));
 
+  if (tokens.length <= 5) {
+    return {
+      dayOfMonth: tokens[2],
+      dayOfWeek: tokens[4],
+      hour: tokens[1],
+      minute: tokens[0],
+      month: tokens[3],
+    };
+  }
+
   return {
-    dayOfMonth: tokens[2],
-    dayOfWeek: tokens[4],
-    hour: tokens[1],
-    minute: tokens[0],
-    month: tokens[3],
+    dayOfMonth: tokens[3],
+    dayOfWeek: tokens[5],
+    hour: tokens[2],
+    minute: tokens[1],
+    month: tokens[4],
+    second: tokens[0],
   };
 }
 
-export const UNIXParser = createScheduleParser({
+export const NodeParser = createScheduleParser({
   convert(tokens: TokenMap, raw: string, from: ScheduleFormat) {
-    if (from === 'unix') {
+    if (from === 'node' || (from === 'unix' && raw.trim() in UnixLikeMacros)) {
       return {
         tokens,
         value: raw,
       };
     }
 
-    if (from === 'node' && raw.trim() in UnixLikeMacros) {
-      return {
-        tokens: tokenizer(UnixLikeMacros[raw.trim()]),
-        value: UnixLikeMacros[raw.trim()],
-      };
-    }
-
+    let seconds = tokens.second?.value;
     let minute = tokens.minute?.value;
     let hour = tokens.hour?.value;
     let dayOfMonth = tokens.dayOfMonth?.value;
@@ -44,6 +58,8 @@ export const UNIXParser = createScheduleParser({
 
     if (from === 'systemd') {
       const systemd = decomposeSystemdTokens(tokens);
+
+      seconds = systemd.second;
       minute = systemd.minute;
       hour = systemd.hour;
       dayOfMonth = systemd.dayOfMonth;
@@ -57,34 +73,39 @@ export const UNIXParser = createScheduleParser({
     if (dayOfWeek) {
       normalizedDayOfWeek = dayOfWeek === '?' ? '*' : dayOfWeek;
 
-      if (from !== 'node') {
+      if (from !== 'unix') {
         normalizedDayOfWeek = toZeroBasedDayOfWeek(normalizedDayOfWeek);
       }
     }
 
-    const serialized = `${minute} ${hour} ${normalizedDayOfMonth} ${month} ${normalizedDayOfWeek}`;
+    let serialized = `${minute} ${hour} ${normalizedDayOfMonth} ${month} ${normalizedDayOfWeek}`;
+    if (seconds) {
+      serialized = `${seconds} ${serialized}`;
+    }
 
     return {
       tokens: tokenizer(serialized),
       value: serialized,
     };
   },
-  fieldOrder: ['minute', 'hour', 'dayOfMonth', 'month', 'dayOfWeek'],
+  fieldOrder: ['second', 'minute', 'hour', 'dayOfMonth', 'month', 'dayOfWeek'],
   fields: {
-    dayOfMonth: { max: 31, min: 1 },
-    dayOfWeek: { aliases: ZeroBasedDayToNumber, max: 7, min: 0 },
+    dayOfMonth: { allow: DAY_OF_MONTH_NODES, max: 31, min: 1, wildcardKinds: STAR_OR_QUESTION },
+    // 7 is Sunday
+    dayOfWeek: {
+      aliases: ZeroBasedDayToNumber,
+      allow: DAY_OF_WEEK_NODES,
+      lastDayKinds: LAST_DAY_ONLY,
+      max: 7,
+      min: 0,
+      wildcardKinds: STAR_OR_QUESTION,
+    },
     hour: { max: 23, min: 0 },
     minute: { max: 59, min: 0 },
     month: { aliases: MonthToNumber, max: 12, min: 1 },
+    second: { max: 59, min: 0, optional: true },
   },
   isDoWZeroBased: true,
   macros: UnixLikeMacros,
   tokenizer,
-  validators: {
-    dayOfMonth: createTokenValidator(/[^0-9*,\-/]/i, 1, 31),
-    dayOfWeek: createTokenValidator(/[^0-9*,\-/]/, 0, 7),
-    hour: createTokenValidator(/[^0-9*,\-/]/, 0, 23),
-    minute: createTokenValidator(/[^0-9*,\-/]/, 0, 59),
-    month: createTokenValidator(/[^0-9*,\-/]/, 1, 12),
-  },
 });

@@ -32,6 +32,20 @@ function errorsOf(expr: string): string[] | undefined {
   return result.status === 'invalid' ? result.error : undefined;
 }
 
+describe('systemd: start boundary', () => {
+  it('yields whole-second instants strictly after a sub-second start', () => {
+    const dates = firstNFrom('*-*-* 12:00:00', '2026-01-01T12:00:00.500', 1);
+
+    expect(dates.map(String)).toEqual(['2026-01-02T12:00:00']);
+  });
+
+  it('does not yield the exact instant of the start', () => {
+    const dates = firstNFrom('*-*-* 12:00:00', '2026-01-01T12:00:00', 1);
+
+    expect(dates.map(String)).toEqual(['2026-01-02T12:00:00']);
+  });
+});
+
 describe('systemd: validation errors point at the offending field', () => {
   it('invalid time reports time', () => {
     expect(errorsOf('*-*-* 25:00:00')).toEqual(['time']);

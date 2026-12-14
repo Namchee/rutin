@@ -1,7 +1,7 @@
 import { Temporal } from 'temporal-polyfill/full';
 import { describe, expect, it } from 'vitest';
 
-import { daysInMonth } from './base';
+import { toOneBasedDayOfWeek, toZeroBasedDayOfWeek } from './base';
 import { QuartzParser } from './quartz';
 import { UNIXParser } from './unix';
 
@@ -15,28 +15,6 @@ function fires(expr: string, count: number): Temporal.PlainDateTime[] {
   }
   return dates;
 }
-
-describe('daysInMonth', () => {
-  it('returns 28 days for February of a common year', () => {
-    expect(daysInMonth(2026, 2)).toBe(28);
-  });
-
-  it('returns 29 days for February of a leap year', () => {
-    expect(daysInMonth(2024, 2)).toBe(29);
-    expect(daysInMonth(2000, 2)).toBe(29);
-    expect(daysInMonth(1900, 2)).toBe(28);
-  });
-
-  it('returns 30 and 31 day months correctly', () => {
-    expect(daysInMonth(2026, 4)).toBe(30);
-    expect(daysInMonth(2026, 6)).toBe(30);
-    expect(daysInMonth(2026, 9)).toBe(30);
-    expect(daysInMonth(2026, 11)).toBe(30);
-    expect(daysInMonth(2026, 1)).toBe(31);
-    expect(daysInMonth(2026, 3)).toBe(31);
-    expect(daysInMonth(2026, 12)).toBe(31);
-  });
-});
 
 describe('getNumericRange', () => {
   it('expands wildcards to the full range', () => {
@@ -410,6 +388,73 @@ describe('iterator: one-based DOW (Quartz/Amazon)', () => {
   });
 });
 
+describe('iterator: sub-second start', () => {
+  it('yields whole-second instants strictly after the start', () => {
+    const start = Temporal.PlainDateTime.from('2026-07-01T12:00:00.500');
+    const dates: string[] = [];
+
+    for (const at of QuartzParser.iterate('0,30 * * * * ?', start)) {
+      dates.push(at.toString());
+      if (dates.length >= 2) break;
+    }
+
+    expect(dates).toEqual(['2026-07-01T12:00:30', '2026-07-01T12:01:00']);
+  });
+
+  it('does not yield the instant the start sits on', () => {
+    const start = Temporal.PlainDateTime.from('2026-07-01T12:00:00.000');
+    const dates: string[] = [];
+
+    for (const at of QuartzParser.iterate('0,30 * * * * ?', start)) {
+      dates.push(at.toString());
+      if (dates.length >= 1) break;
+    }
+
+    expect(dates).toEqual(['2026-07-01T12:00:30']);
+  });
+});
+
+describe('iterator: unsatisfiable expressions', () => {
+  it('terminates instead of looping forever on February 30th', () => {
+    expect(fires('0 0 30 2 *', 1)).toEqual([]);
+  });
+
+  it('terminates on a day that no month has', () => {
+    expect(fires('0 0 31 4 *', 1)).toEqual([]);
+    expect(fires('0 0 31 2 *', 1)).toEqual([]);
+  });
+
+  it('terminates when the only allowed year misses the date', () => {
+    const dates: Temporal.PlainDateTime[] = [];
+    for (const d of QuartzParser.iterate('0 0 0 30 2 ? 2027', START)) {
+      dates.push(d);
+      if (dates.length === 1) break;
+    }
+
+    expect(dates).toEqual([]);
+  });
+
+  it('still iterates past the leap cycle for satisfiable expressions', () => {
+    const dates = fires('0 0 29 2 *', 3);
+    expect(dates.map(d => d.toString().slice(0, 10))).toEqual([
+      '2028-02-29',
+      '2032-02-29',
+      '2036-02-29',
+    ]);
+  });
+
+  it('still iterates a wildcard schedule from a far future start', () => {
+    const far = Temporal.PlainDateTime.from('2300-01-01T00:00:00');
+    const dates: Temporal.PlainDateTime[] = [];
+    for (const d of UNIXParser.iterate('* * * * *', far)) {
+      dates.push(d);
+      if (dates.length === 1) break;
+    }
+
+    expect(dates[0].toString()).toBe('2300-01-01T00:01:00');
+  });
+});
+
 describe('iterator: year support', () => {
   function firesInYear(expr: string, count: number): Temporal.PlainDateTime[] {
     const dates: Temporal.PlainDateTime[] = [];
@@ -434,5 +479,122 @@ describe('iterator: year support', () => {
 
   it('a year in the past yields no matches', () => {
     expect(firesInYear('0 0 0 1 1 ? 2020', 1)).toEqual([]);
+  });
+});
+
+describe('toOneBasedDayOfWeek', () => {
+  it('passes through wildcards and special tokens untouched', () => {
+    expect(toOneBasedDayOfWeek('*')).toBe('*');
+    expect(toOneBasedDayOfWeek('?')).toBe('*');
+    expect(toOneBasedDayOfWeek('6L')).toBe('6L');
+    expect(toOneBasedDayOfWeek('5#3')).toBe('5#3');
+    expect(toOneBasedDayOfWeek('2W')).toBe('2W');
+    // name aliases are handled by applyAliases before conversion
+    expect(toOneBasedDayOfWeek('MON')).toBe('MON');
+  });
+
+  it('keeps */step unchanged (same weekdays in both conventions)', () => {
+    expect(toOneBasedDayOfWeek('*/2')).toBe('*/2');
+    expect(toOneBasedDayOfWeek('*/3')).toBe('*/3');
+  });
+
+  it('shifts single values up by one, wrapping 7 (Sunday) to 1', () => {
+    expect(toOneBasedDayOfWeek('0')).toBe('1');
+    expect(toOneBasedDayOfWeek('1')).toBe('2');
+    expect(toOneBasedDayOfWeek('6')).toBe('7');
+    expect(toOneBasedDayOfWeek('7')).toBe('1');
+  });
+
+  it('shifts plain ranges', () => {
+    expect(toOneBasedDayOfWeek('1-5')).toBe('2-6');
+    expect(toOneBasedDayOfWeek('0-6')).toBe('1-7');
+    expect(toOneBasedDayOfWeek('2-4')).toBe('3-5');
+    expect(toOneBasedDayOfWeek('5-6')).toBe('6-7');
+  });
+
+  it('expands ranges that cross the Sunday boundary into a list', () => {
+    expect(toOneBasedDayOfWeek('5-7')).toBe('6,7,1');
+    expect(toOneBasedDayOfWeek('6-7')).toBe('7,1');
+    expect(toOneBasedDayOfWeek('4-7')).toBe('5,6,7,1');
+    expect(toOneBasedDayOfWeek('1-7')).toBe('2,3,4,5,6,7,1');
+  });
+
+  it('shifts lists element-wise', () => {
+    expect(toOneBasedDayOfWeek('6,0')).toBe('7,1');
+    expect(toOneBasedDayOfWeek('5,6,7')).toBe('6,7,1');
+    expect(toOneBasedDayOfWeek('1,2,3')).toBe('2,3,4');
+  });
+
+  it('shifts step expressions and keeps the step', () => {
+    expect(toOneBasedDayOfWeek('1-5/2')).toBe('2-6/2');
+    expect(toOneBasedDayOfWeek('0/2')).toBe('1/2');
+    expect(toOneBasedDayOfWeek('1/2')).toBe('2/2');
+    expect(toOneBasedDayOfWeek('0-6/3')).toBe('1-7/3');
+  });
+
+  it('expands stepped ranges crossing the Sunday boundary', () => {
+    expect(toOneBasedDayOfWeek('5-7/2')).toBe('6,1');
+  });
+});
+
+describe('toZeroBasedDayOfWeek', () => {
+  it('passes through wildcards and special tokens untouched', () => {
+    expect(toZeroBasedDayOfWeek('*')).toBe('*');
+    expect(toZeroBasedDayOfWeek('?')).toBe('*');
+    expect(toZeroBasedDayOfWeek('6L')).toBe('6L');
+    expect(toZeroBasedDayOfWeek('5#3')).toBe('5#3');
+    expect(toZeroBasedDayOfWeek('2W')).toBe('2W');
+    expect(toZeroBasedDayOfWeek('MON')).toBe('MON');
+  });
+
+  it('keeps */step unchanged', () => {
+    expect(toZeroBasedDayOfWeek('*/2')).toBe('*/2');
+  });
+
+  it('shifts single values down by one, keeping 0 as 0', () => {
+    expect(toZeroBasedDayOfWeek('1')).toBe('0');
+    expect(toZeroBasedDayOfWeek('7')).toBe('6');
+    expect(toZeroBasedDayOfWeek('6')).toBe('5');
+    expect(toZeroBasedDayOfWeek('0')).toBe('0');
+  });
+
+  it('shifts plain ranges', () => {
+    expect(toZeroBasedDayOfWeek('1-5')).toBe('0-4');
+    expect(toZeroBasedDayOfWeek('2-6')).toBe('1-5');
+    expect(toZeroBasedDayOfWeek('1-7')).toBe('0-6');
+    expect(toZeroBasedDayOfWeek('6-7')).toBe('5-6');
+  });
+
+  it('shifts lists element-wise', () => {
+    expect(toZeroBasedDayOfWeek('1,7')).toBe('0,6');
+    expect(toZeroBasedDayOfWeek('5,6,7')).toBe('4,5,6');
+    expect(toZeroBasedDayOfWeek('1,2,3')).toBe('0,1,2');
+  });
+
+  it('shifts step expressions and keeps the step', () => {
+    expect(toZeroBasedDayOfWeek('1-5/2')).toBe('0-4/2');
+    expect(toZeroBasedDayOfWeek('1/2')).toBe('0/2');
+    expect(toZeroBasedDayOfWeek('0/2')).toBe('0/2');
+    expect(toZeroBasedDayOfWeek('2-6/2')).toBe('1-5/2');
+  });
+});
+
+describe('day-of-week conversion round trips', () => {
+  // Converting a zero-based token to one-based and back must restore the
+  // original token, as long as it does not span the Sunday boundary.
+  it.each([
+    '1',
+    '6',
+    '0',
+    '1-5',
+    '2-4',
+    '6,0',
+    '1,2,3',
+    '1-5/2',
+    '0/2',
+    '*/2',
+    '*',
+  ])('toZeroBased(toOneBased(%s)) === %s', token => {
+    expect(toZeroBasedDayOfWeek(toOneBasedDayOfWeek(token))).toBe(token);
   });
 });
