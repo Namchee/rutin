@@ -5,7 +5,7 @@ import { Tooltip, TooltipContent } from '@/components/ui/Tooltip';
 import { Hints } from '@/const/schedule';
 import { cn } from '@/lib/css';
 import { Parsers } from '@/lib/parsers';
-import { formatDate, formatDateTime, formatRelativeTime } from '@/lib/temporal';
+import { formatDate, formatRelativeTime } from '@/lib/temporal';
 import type { LibraryTemplate } from '@/types/library';
 import type { FieldName, Token, TokenMap } from '@/types/schedule';
 import { useLibraryContext } from './context';
