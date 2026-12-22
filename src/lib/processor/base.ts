@@ -2,7 +2,7 @@ import { toString as describeSchedule } from 'cronstrue';
 import { Temporal } from 'temporal-polyfill/full';
 import type { FieldNode } from '@/types/lexer';
 import type { FieldName, NormalizedSchedule, ScheduleFormat, TokenMap } from '@/types/schedule';
-import { expandValues, parseExpression } from './expression';
+import { expandValues, type NumericBounds, parseExpression } from './expression';
 import { createTicker, daysInMonth, type Position, weekdayOf } from './ticker';
 import type { ScheduleParser } from './types';
 import {
@@ -613,137 +613,173 @@ function nthDayOfWeekInMonth(year: number, month: number, dow: number, n: number
 }
 
 /**
- * Compile Date expression to create date matching utilities.
+ * Compile a date-of-month expression node into a day matcher.
  *
- * @param {string} expr Date of Month expression
- * @returns {DayMatcher | null} A `DayMatcher` object if the expression is not a wildcard.
- * `null` otherwise.
+ * Only calendar-dependent nodes are handled here; plain numeric nodes are
+ * expanded before this is called.
+ *
+ * @param {FieldNode} node Parsed date-of-month expression
+ * @returns {DayMatcher | null} Matcher for a special node, or `null` if unsupported
  */
-function compileDOMToken(expr: string): DayMatcher | null {
-  if (expr === 'L') {
-    const lastDay = monthly(daysInMonth);
+function compileDOMExpression(node: FieldNode): DayMatcher | null {
+  switch (node.type) {
+    case 'lastDay': {
+      if (node.kind === 'day') {
+        const lastDay = monthly(daysInMonth);
 
-    return (y, m, d) => d === lastDay(y, m);
+        return (y, m, d) => d === lastDay(y, m);
+      }
+
+      const lastWeekday = monthly(lastWeekdayOfMonth);
+
+      return (y, m, d) => d === lastWeekday(y, m);
+    }
+
+    case 'nearestWeekday': {
+      const target = node.value.value;
+      const nearest = monthly((y, m) => nearestWeekdayToDay(y, m, target));
+
+      return (y, m, d) => d === nearest(y, m);
+    }
+
+    case 'lastOffset': {
+      const n = node.value.value;
+      const target = monthly((y, m) => daysInMonth(y, m) - n);
+
+      return (y, m, d) => {
+        const day = target(y, m);
+
+        return d === day && day >= 1;
+      };
+    }
+
+    default:
+      return null;
   }
-
-  if (expr === 'LW') {
-    const lastWeekday = monthly(lastWeekdayOfMonth);
-
-    return (y, m, d) => d === lastWeekday(y, m);
-  }
-
-  const w = /^(\d+)W$/.exec(expr);
-  if (w) {
-    const target = Number(w[1]);
-    const nearest = monthly((y, m) => nearestWeekdayToDay(y, m, target));
-
-    return (y, m, d) => d === nearest(y, m);
-  }
-
-  const lx = /^L-(\d+)$/.exec(expr);
-  if (lx) {
-    const n = Number(lx[1]);
-    const target = monthly((y, m) => daysInMonth(y, m) - n);
-
-    return (y, m, d) => {
-      const day = target(y, m);
-
-      return d === day && day >= 1;
-    };
-  }
-
-  return null;
 }
 
 /**
- * Compile Weekday expression to create date matching utilities.
+ * Compile a weekday expression node into a day matcher.
  *
- * @param {string} token Weekday expression
+ * Only calendar-dependent nodes are handled here; plain numeric nodes are
+ * expanded before this is called.
+ *
+ * @param {FieldNode} node Parsed weekday expression
  * @param {boolean} isDoWZeroBased Whether day of week is zero-based
- * @returns {DayMatcher | null} A `DayMatcher` object if the expression is not a wildcard.
- * `null` otherwise.
+ * @returns {DayMatcher | null} Matcher for a special node, or `null` if unsupported
  */
-function compileDOWToken(token: string, isDoWZeroBased: boolean): DayMatcher | null {
-  // 1=Mon..7=Sun
-  if (token === 'L') {
-    return (y, m, d) => weekdayOf(y, m, d) === 6;
-  }
-  const l = /^(\d+)L$/.exec(token);
-  if (l) {
-    const dow = toTemporalDow(Number(l[1]), isDoWZeroBased);
-    const lastDow = monthly((y, m) => lastDayOfWeekInMonth(y, m, dow));
+function compileDOWExpression(node: FieldNode, isDoWZeroBased: boolean): DayMatcher | null {
+  switch (node.type) {
+    case 'lastDay': {
+      if (node.kind !== 'day') {
+        return null;
+      }
 
-    return (y, m, d) => d === lastDow(y, m);
-  }
-  const w = /^(\d+)W$/.exec(token);
-  if (w) {
-    const target = Number(w[1]);
-    const nearest = monthly((y, m) => nearestWeekdayToDay(y, m, target));
-
-    return (y, m, d) => d === nearest(y, m);
-  }
-  const hash = /^(\d+)#(\d+)$/.exec(token);
-  if (hash) {
-    const dow = toTemporalDow(Number(hash[1]), isDoWZeroBased);
-    const n = Number(hash[2]);
-    const nth = monthly((y, m) => nthDayOfWeekInMonth(y, m, dow, n) ?? -1);
-
-    return (y, m, d) => d === nth(y, m);
-  }
-
-  // L-x
-  const lx = /^L-(\d+)$/.exec(token);
-  if (lx) {
-    const n = Number(lx[1]);
-    let dow = 6 - n;
-    while (dow <= 0) {
-      dow += 7;
+      // Bare `L` on day-of-week means Saturday, 6 in Temporal's convention.
+      return (y, m, d) => weekdayOf(y, m, d) === 6;
     }
 
-    return (y, m, d) => weekdayOf(y, m, d) === dow;
+    case 'lastDayOfWeek': {
+      const dow = toTemporalDow(node.dow.value, isDoWZeroBased);
+      const lastDow = monthly((y, m) => lastDayOfWeekInMonth(y, m, dow));
+
+      return (y, m, d) => d === lastDow(y, m);
+    }
+
+    case 'nearestWeekday': {
+      const target = node.value.value;
+      const nearest = monthly((y, m) => nearestWeekdayToDay(y, m, target));
+
+      return (y, m, d) => d === nearest(y, m);
+    }
+
+    case 'dayOfWeek': {
+      const dow = toTemporalDow(node.dow.value, isDoWZeroBased);
+      const nth = monthly((y, m) => nthDayOfWeekInMonth(y, m, dow, node.nth.value) ?? -1);
+
+      return (y, m, d) => d === nth(y, m);
+    }
+
+    case 'lastOffset': {
+      const n = node.value.value;
+      let dow = 6 - n;
+      while (dow <= 0) {
+        dow += 7;
+      }
+
+      return (y, m, d) => weekdayOf(y, m, d) === dow;
+    }
+
+    default:
+      return null;
+  }
+}
+
+/**
+ * Compile one day expression node into a matcher.
+ *
+ * @param {FieldNode} node Parsed day expression
+ * @param {'dom' | 'dow'} field Field the node belongs to
+ * @param {boolean} isDoWZeroBased Whether day of week is zero-based
+ * @param {NumericBounds} bounds Bounds of the field
+ * @returns {DayMatcher | null} Compiled matcher, or `null` if unsupported
+ */
+function compileDayNode(
+  node: FieldNode,
+  field: 'dom' | 'dow',
+  isDoWZeroBased: boolean,
+  bounds: NumericBounds,
+): DayMatcher | null {
+  const values = expandValues(node, bounds);
+
+  if (values !== undefined) {
+    return numericDayMatcher(field, values, isDoWZeroBased);
   }
 
-  return null;
+  return field === 'dom' ? compileDOMExpression(node) : compileDOWExpression(node, isDoWZeroBased);
 }
 
 /**
  * Perform compilation to day of month / week for easier comparison.
  *
- * @param {string} token Expression to validate
+ * @param {FieldNode | undefined} node Parsed day expression
  * @param {'dom' | 'dow'} field Field of interest
  * @param {boolean} isDoWZeroBased Whether day of week is zero-based
  * @returns {CompiledDayField} A 'compiled' day field that will be used for later iteration
  */
 function compileDayField(
-  token: string,
+  node: FieldNode | undefined,
   field: 'dom' | 'dow',
   isDoWZeroBased: boolean,
 ): CompiledDayField {
-  const min = field === 'dom' ? 1 : 0;
-  const max = field === 'dom' ? 31 : 7;
+  if (!node) {
+    throw new Error('Schedule expression is not valid!');
+  }
 
-  if (!/[LW#]/.test(token)) {
-    const values = getNumericRange(token, min, max);
+  const bounds: NumericBounds = {
+    max: field === 'dom' ? 31 : 7,
+    min: field === 'dom' ? 1 : 0,
+  };
+  const values = expandValues(node, bounds);
 
+  if (values !== undefined) {
     return {
       hasSpecial: false,
       matchers: [numericDayMatcher(field, values, isDoWZeroBased)],
     };
   }
 
+  const parts: FieldNode[] = node.type === 'multi' ? node.value : [node];
   const matchers: DayMatcher[] = [];
 
-  for (const part of token.split(',')) {
-    const special = field === 'dom' ? compileDOMToken(part) : compileDOWToken(part, isDoWZeroBased);
+  for (const part of parts) {
+    const matcher = compileDayNode(part, field, isDoWZeroBased, bounds);
 
-    if (special) {
-      matchers.push(special);
-      continue;
+    if (!matcher) {
+      throw new Error('Schedule expression is not valid!');
     }
 
-    const values = getNumericRange(part, min, max);
-
-    matchers.push(numericDayMatcher(field, values, isDoWZeroBased));
+    matchers.push(matcher);
   }
 
   return { hasSpecial: true, matchers };
@@ -858,8 +894,16 @@ function* iterateSchedule(
     ranges[name] = getNumericRange(value, def.min, def.max);
   }
 
-  const domCompiled = compileDayField(tokens.dayOfMonth?.value ?? '', 'dom', isDoWZeroBased);
-  const dowCompiled = compileDayField(tokens.dayOfWeek?.value ?? '', 'dow', isDoWZeroBased);
+  const domCompiled = compileDayField(
+    parseExpression(tokens.dayOfMonth?.value ?? ''),
+    'dom',
+    isDoWZeroBased,
+  );
+  const dowCompiled = compileDayField(
+    parseExpression(tokens.dayOfWeek?.value ?? ''),
+    'dow',
+    isDoWZeroBased,
+  );
 
   const isDomWild = ['*', '?'].includes(tokens.dayOfMonth?.value ?? '');
   const isDowWild = ['*', '?'].includes(tokens.dayOfWeek?.value ?? '');
