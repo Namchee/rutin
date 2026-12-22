@@ -130,21 +130,10 @@ export const OneBasedDayToNumber = {
   wed: 4,
 };
 
-/**
- * Day-of-week convention conversion.
- *
- * Dialects disagree on what day number 1 means, and `convert()` has to rewrite
- * a token when moving between them. Two conventions exist: zero-based (`0` is
- * Sunday, `7` is its synonym) and one-based (`1` is Sunday). Only conversion
- * needs this; validation and iteration work on the dialect's own numbering.
- */
-
 const PART_PATTERN = /^(\d+)(?:-(\d+))?(?:\/(\d+))?$/;
 
 interface Convention {
-  /** Whether a range that crosses Sunday has to be spelled out as a list. */
   expandWrappedRange: boolean;
-  /** Map a value of the source convention onto the target convention. */
   shift: (value: number) => number;
 }
 
@@ -196,7 +185,7 @@ function shiftDayOfWeek(token: string, convention: Convention): string {
       const end = to === undefined ? undefined : convention.shift(Number(to));
 
       // Shifting can flip a range (`6-7` -> `7-1`) where a range no longer
-      // means the same days, so those are spelled out instead.
+      // means the same days.
       if (convention.expandWrappedRange && end !== undefined && start > end) {
         const stride = step === undefined ? 1 : Number(step);
         const values: string[] = [];
@@ -474,7 +463,7 @@ export function createScheduleParser({
 
       // Find shortest equivalent form
       const parts: string[] = [];
-      for (let i = 0; i < values.length; ) {
+      for (let i = 0; i < values.length;) {
         let j = i;
         while (j + 1 < values.length && values[j + 1] === values[j] + 1) {
           j++;
@@ -827,9 +816,11 @@ export function createScheduleParser({
     lastWeekdayOfMonth(year: number, month: number): number {
       const last = daysInMonth(year, month);
       const dow = this.dayOfWeek(year, month, last);
+
       if (dow === 6) {
         return last - 1;
       }
+
       if (dow === 7) {
         return last - 2;
       }
@@ -848,15 +839,18 @@ export function createScheduleParser({
     nearestWeekdayToDay(year: number, month: number, target: number): number {
       const day = Math.min(target, daysInMonth(year, month));
       const dow = this.dayOfWeek(year, month, day);
+
       if (dow === 6) {
         // Saturday -> Friday
         return day === 1 ? 3 : day - 1;
       }
+
       if (dow === 7) {
         // Sunday -> Monday
         const last = daysInMonth(year, month);
         return day === last ? day - 2 : day + 1;
       }
+
       return day;
     },
 
