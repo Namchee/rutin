@@ -1,6 +1,6 @@
 import { createContext, createMemo, createSignal, type JSXElement, useContext } from 'solid-js';
 import { useQueryState } from '@/lib/hooks/use-query-state';
-import { Parsers } from '@/lib/parsers';
+import { Processors } from '@/lib/processors';
 import type { FieldName, ScheduleFormat } from '@/types/schedule';
 
 export type ScheduleState = 'valid' | 'invalid' | 'incomplete';
@@ -67,7 +67,7 @@ function createEditorContext() {
   const [currentToken, setCurrentToken] = createSignal<FieldName | undefined>(undefined);
   const [value, setValue] = useQueryState('q', { default: '' });
 
-  const parsed = createMemo(() => Parsers[format()].process(value()));
+  const parsed = createMemo(() => Processors[format()].process(value()));
 
   const state = () => parsed().status;
   const normal = () => parsed().normal;
@@ -170,14 +170,14 @@ function createEditorContext() {
   }
 
   function normalize() {
-    const { value: normalizedValue } = Parsers[format()].normalize(value());
+    const { value: normalizedValue } = Processors[format()].normalize(value());
 
     setValue(normalizedValue);
   }
 
   function updateFormat(newFormat: ScheduleFormat) {
     const val =
-      state() === 'valid' ? Parsers[newFormat].convert(tokens(), value(), format()).value : value();
+      state() === 'valid' ? Processors[newFormat].convert(tokens(), value(), format()).value : value();
 
     setFormat(newFormat);
     setValue(val);
