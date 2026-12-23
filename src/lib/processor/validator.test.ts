@@ -9,7 +9,6 @@ import {
   LAST_DAY_ONLY,
   ONLY_STAR,
   STAR_OR_QUESTION,
-  validateField,
   validateToken,
 } from './validator';
 
@@ -125,27 +124,5 @@ describe('validateToken: dialect gating', () => {
 
   it('rejects a step over a ? wildcard', () => {
     expect(reasons('dayOfMonth', '?/5')).toEqual(['malformed']);
-  });
-});
-
-function parse(token: string): FieldNode {
-  const node = parseExpression(token);
-
-  if (!node) {
-    throw new Error(`Expected "${token}" to parse`);
-  }
-
-  return node;
-}
-
-describe('validateField', () => {
-  it('accepts a valid node', () => {
-    expect(validateField('second', parse('59'), SECOND)).toEqual([]);
-  });
-
-  it('reports the raw token and offending node', () => {
-    expect(validateField('second', parse('0,60'), SECOND)).toMatchObject([
-      { field: 'second', node: { type: 'numeric', value: 60 }, reason: 'outOfRange', token: '60' },
-    ]);
   });
 });

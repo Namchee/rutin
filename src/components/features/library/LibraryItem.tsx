@@ -4,7 +4,7 @@ import { Temporal } from 'temporal-polyfill';
 import { Tooltip, TooltipContent } from '@/components/ui/Tooltip';
 import { Hints } from '@/const/schedule';
 import { cn } from '@/lib/css';
-import { Parsers } from '@/lib/parsers';
+import { Processors } from '@/lib/processors';
 import { formatDate, formatRelativeTime } from '@/lib/temporal';
 import type { LibraryTemplate } from '@/types/library';
 import type { FieldName, Token, TokenMap } from '@/types/schedule';
@@ -44,7 +44,7 @@ export function LibraryItem({ template }: Readonly<LibraryItemProps>) {
       month: getToken(rawTokens, 3),
     };
 
-    return Parsers[format()].convert(tokens, template.syntax, 'unix');
+    return Processors[format()].convert(tokens, template.syntax, 'unix');
   });
 
   const fields = createMemo(() => {
@@ -60,7 +60,7 @@ export function LibraryItem({ template }: Readonly<LibraryItemProps>) {
   });
 
   const next = createMemo(() => {
-    const result = Parsers.unix.process(template.syntax);
+    const result = Processors.unix.process(template.syntax);
 
     if (result.status !== 'valid') {
       return null;

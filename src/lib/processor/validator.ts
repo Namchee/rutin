@@ -69,25 +69,6 @@ const BOTH_LAST_DAY_KINDS: ReadonlySet<LastDayKind> = new Set(['day', 'weekday']
 const DEFAULT_MAX_OCCURRENCE = 5;
 
 /**
- * Check a single parsed node against a dialect's rule.
- *
- * @param {FieldName} field Field the node belongs to
- * @param {FieldNode} node Parsed root node of the field expression
- * @param {FieldRule} rule Constraints the dialect imposes on the field
- * @returns {ValidationError[]} Every violation found. Empty means valid.
- */
-export function validateField(
-  field: FieldName,
-  node: FieldNode,
-  rule: FieldRule,
-): ValidationError[] {
-  const errors: ValidationError[] = [];
-  visit(field, node, rule, errors);
-
-  return errors;
-}
-
-/**
  * Parse and validate a raw field token.
  *
  * @param {FieldName} field Field the token belongs to
@@ -102,7 +83,10 @@ export function validateToken(field: FieldName, token: string, rule: FieldRule):
     return [{ field, reason: 'malformed', token }];
   }
 
-  return validateField(field, node, rule);
+  const errors: ValidationError[] = [];
+  visit(field, node, rule, errors);
+
+  return errors;
 }
 
 function fail(
@@ -156,7 +140,7 @@ function checkStep(
     fail(field, node, 'malformed', errors);
   }
 
-  // /0.
+  // /0
   if (node.step.value <= 0) {
     fail(field, node.step, 'malformed', errors);
   }

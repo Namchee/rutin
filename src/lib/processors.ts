@@ -8,7 +8,7 @@ import { SystemdParser } from './processor/systemd';
 import type { ScheduleParser } from './processor/types';
 import { UNIXParser } from './processor/unix';
 
-export const Parsers: Record<ScheduleFormat, ScheduleParser> = {
+export const Processors: Record<ScheduleFormat, ScheduleParser> = {
   amazon: AmazonParser,
   'cf-workers': CloudflareWorkersParser,
   node: NodeParser,

@@ -1,7 +1,16 @@
 import { Temporal } from 'temporal-polyfill/full';
 import { describe, expect, it } from 'vitest';
 
-import { toOneBasedDayOfWeek, toZeroBasedDayOfWeek } from './base';
+import {
+  applyAliases,
+  collapseExpressions,
+  getNumericRange,
+  isNormal,
+  MonthToNumber,
+  toOneBasedDayOfWeek,
+  toZeroBasedDayOfWeek,
+  ZeroBasedDayToNumber,
+} from './base';
 import { QuartzParser } from './quartz';
 import { UNIXParser } from './unix';
 
@@ -18,41 +27,41 @@ function fires(expr: string, count: number): Temporal.PlainDateTime[] {
 
 describe('getNumericRange', () => {
   it('expands wildcards to the full range', () => {
-    const all = UNIXParser.getNumericRange('*', 0, 59);
+    const all = getNumericRange('*', 0, 59);
     expect(all).toHaveLength(60);
     expect(all[0]).toBe(0);
     expect(all[59]).toBe(59);
-    expect(UNIXParser.getNumericRange('?', 0, 59)).toEqual(all);
+    expect(getNumericRange('?', 0, 59)).toEqual(all);
   });
 
   it('expands plain ranges', () => {
-    expect(UNIXParser.getNumericRange('1-5', 0, 59)).toEqual([1, 2, 3, 4, 5]);
-    expect(UNIXParser.getNumericRange('0-7', 0, 7)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+    expect(getNumericRange('1-5', 0, 59)).toEqual([1, 2, 3, 4, 5]);
+    expect(getNumericRange('0-7', 0, 7)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
   });
 
   it('expands comma lists preserving order', () => {
-    expect(UNIXParser.getNumericRange('1,3,5', 1, 31)).toEqual([1, 3, 5]);
+    expect(getNumericRange('1,3,5', 1, 31)).toEqual([1, 3, 5]);
   });
 
   it('expands wildcard steps', () => {
-    expect(UNIXParser.getNumericRange('*/15', 0, 59)).toEqual([0, 15, 30, 45]);
+    expect(getNumericRange('*/15', 0, 59)).toEqual([0, 15, 30, 45]);
   });
 
   it('expands range steps', () => {
-    expect(UNIXParser.getNumericRange('5-10/2', 0, 59)).toEqual([5, 7, 9]);
+    expect(getNumericRange('5-10/2', 0, 59)).toEqual([5, 7, 9]);
   });
 
   it('expands value steps starting at the value', () => {
-    expect(UNIXParser.getNumericRange('2/10', 0, 59)).toEqual([2, 12, 22, 32, 42, 52]);
+    expect(getNumericRange('2/10', 0, 59)).toEqual([2, 12, 22, 32, 42, 52]);
   });
 
   it('deduplicates overlapping tokens', () => {
-    expect(UNIXParser.getNumericRange('1-3,2-4', 0, 59)).toEqual([1, 2, 3, 4]);
+    expect(getNumericRange('1-3,2-4', 0, 59)).toEqual([1, 2, 3, 4]);
   });
 
   it('throws on unparseable tokens', () => {
-    expect(() => UNIXParser.getNumericRange('foo', 0, 59)).toThrow();
-    expect(() => UNIXParser.getNumericRange('', 0, 59)).toThrow();
+    expect(() => getNumericRange('foo', 0, 59)).toThrow();
+    expect(() => getNumericRange('', 0, 59)).toThrow();
   });
 });
 
@@ -61,37 +70,37 @@ describe('collapseExpressions', () => {
   const DOW = { max: 7, min: 0 };
 
   it('collapses consecutive lists into ranges', () => {
-    expect(UNIXParser.collapseExpressions('1,2,3', DOM)).toBe('1-3');
-    expect(UNIXParser.collapseExpressions('1,2,3,5,6,7', DOM)).toBe('1-3,5-7');
+    expect(collapseExpressions('1,2,3', DOM)).toBe('1-3');
+    expect(collapseExpressions('1,2,3,5,6,7', DOM)).toBe('1-3,5-7');
   });
 
   it('collapses a full-range list into a wildcard', () => {
-    expect(UNIXParser.collapseExpressions('1-31', DOM)).toBe('*');
-    expect(UNIXParser.collapseExpressions('*', DOM)).toBe('*');
+    expect(collapseExpressions('1-31', DOM)).toBe('*');
+    expect(collapseExpressions('*', DOM)).toBe('*');
   });
 
   it('leaves step expressions untouched', () => {
-    expect(UNIXParser.collapseExpressions('1-31/2', DOM)).toBe('1-31/2');
-    expect(UNIXParser.collapseExpressions('*/5', { max: 59, min: 0 })).toBe('*/5');
+    expect(collapseExpressions('1-31/2', DOM)).toBe('1-31/2');
+    expect(collapseExpressions('*/5', { max: 59, min: 0 })).toBe('*/5');
   });
 
   it('leaves partial dow ranges untouched (0 and 7 are both Sunday)', () => {
-    expect(UNIXParser.collapseExpressions('1-7', DOW)).toBe('1-7');
-    expect(UNIXParser.collapseExpressions('0-7', DOW)).toBe('*');
+    expect(collapseExpressions('1-7', DOW)).toBe('1-7');
+    expect(collapseExpressions('0-7', DOW)).toBe('*');
   });
 
   it('preserves the ? token', () => {
-    expect(UNIXParser.collapseExpressions('?', DOM)).toBe('?');
+    expect(collapseExpressions('?', DOM)).toBe('?');
   });
 
   it('replaces name aliases before collapsing', () => {
-    expect(
-      UNIXParser.collapseExpressions('MON-FRI', { aliases: { fri: 5, mon: 1 }, max: 7, min: 0 }),
-    ).toBe('1-5');
+    expect(collapseExpressions('MON-FRI', { aliases: { fri: 5, mon: 1 }, max: 7, min: 0 })).toBe(
+      '1-5',
+    );
   });
 
   it('returns the token untouched when it cannot be expanded', () => {
-    expect(UNIXParser.collapseExpressions('bogus', DOM)).toBe('bogus');
+    expect(collapseExpressions('bogus', DOM)).toBe('bogus');
   });
 });
 
@@ -129,23 +138,31 @@ describe('normalize', () => {
 });
 
 describe('applyAliases', () => {
+  const FIELDS = {
+    dayOfWeek: { aliases: ZeroBasedDayToNumber, max: 7, min: 0 },
+    month: { aliases: MonthToNumber, max: 12, min: 1 },
+  };
+
   it('replaces day names and keeps positions', () => {
-    const out = UNIXParser.applyAliases({
-      dayOfWeek: { position: [8, 11], value: 'SUN' },
-      month: { position: [6, 9], value: 'JAN' },
-    });
+    const out = applyAliases(
+      {
+        dayOfWeek: { position: [8, 11], value: 'SUN' },
+        month: { position: [6, 9], value: 'JAN' },
+      },
+      FIELDS,
+    );
     expect(out.dayOfWeek).toEqual({ position: [8, 9], value: '0' });
     expect(out.month).toEqual({ position: [6, 7], value: '1' });
   });
 
   it('handles mixed-case names', () => {
     expect(
-      UNIXParser.applyAliases({ dayOfWeek: { position: [0, 3], value: 'Sun' } }).dayOfWeek?.value,
+      applyAliases({ dayOfWeek: { position: [0, 3], value: 'Sun' } }, FIELDS).dayOfWeek?.value,
     ).toBe('0');
   });
 
   it('leaves fields without aliases untouched', () => {
-    expect(UNIXParser.applyAliases({ minute: { position: [0, 1], value: '30' } }).minute).toEqual({
+    expect(applyAliases({ minute: { position: [0, 1], value: '30' } }, FIELDS).minute).toEqual({
       position: [0, 1],
       value: '30',
     });
@@ -154,13 +171,13 @@ describe('applyAliases', () => {
 
 describe('isNormal', () => {
   it('returns true for canonical expressions', () => {
-    expect(UNIXParser.isNormal('0 12 * * *')).toBe(true);
-    expect(UNIXParser.isNormal('0 0 1 1,4,7,10 *')).toBe(true);
+    expect(isNormal('0 12 * * *', UNIXParser.normalize)).toBe(true);
+    expect(isNormal('0 0 1 1,4,7,10 *', UNIXParser.normalize)).toBe(true);
   });
 
   it('returns false when aliases or lists need normalization', () => {
-    expect(UNIXParser.isNormal('0 0 * * SUN')).toBe(false);
-    expect(UNIXParser.isNormal('0 0 1,2,3 * *')).toBe(false);
+    expect(isNormal('0 0 * * SUN', UNIXParser.normalize)).toBe(false);
+    expect(isNormal('0 0 1,2,3 * *', UNIXParser.normalize)).toBe(false);
   });
 });
 

@@ -2,7 +2,7 @@ import { toString as describeSchedule } from 'cronstrue';
 import { Temporal } from 'temporal-polyfill/full';
 import type { FieldNode } from '@/types/lexer';
 import type { FieldName, NormalizedSchedule, ScheduleFormat, TokenMap } from '@/types/schedule';
-import { expandValues, parseExpression } from './expression';
+import { expandValues, type NumericBounds, parseExpression } from './expression';
 import { createTicker, daysInMonth, type Position, weekdayOf } from './ticker';
 import type { ScheduleParser } from './types';
 import {
@@ -130,21 +130,10 @@ export const OneBasedDayToNumber = {
   wed: 4,
 };
 
-/**
- * Day-of-week convention conversion.
- *
- * Dialects disagree on what day number 1 means, and `convert()` has to rewrite
- * a token when moving between them. Two conventions exist: zero-based (`0` is
- * Sunday, `7` is its synonym) and one-based (`1` is Sunday). Only conversion
- * needs this; validation and iteration work on the dialect's own numbering.
- */
-
 const PART_PATTERN = /^(\d+)(?:-(\d+))?(?:\/(\d+))?$/;
 
 interface Convention {
-  /** Whether a range that crosses Sunday has to be spelled out as a list. */
   expandWrappedRange: boolean;
-  /** Map a value of the source convention onto the target convention. */
   shift: (value: number) => number;
 }
 
@@ -196,7 +185,7 @@ function shiftDayOfWeek(token: string, convention: Convention): string {
       const end = to === undefined ? undefined : convention.shift(Number(to));
 
       // Shifting can flip a range (`6-7` -> `7-1`) where a range no longer
-      // means the same days, so those are spelled out instead.
+      // means the same days.
       if (convention.expandWrappedRange && end !== undefined && start > end) {
         const stride = step === undefined ? 1 : Number(step);
         const values: string[] = [];
@@ -305,6 +294,163 @@ function describe(value: string, isZeroBased: boolean): string {
 }
 
 /**
+ * Get possible numerical range from a schedule token.
+ *
+ * Do note that this function doesn't check if the token is valid or not, it just assumes that
+ * it's valid. If it's somehow invalid, it will throw an Error object with _unfriendly_ message.
+ *
+ * @param {string} token Expression token
+ * @param {number} min Numeric lower bound of the token
+ * @param {number} max Numeric upper bound of the token
+ * @returns {number[]} Valid numerical range of the token
+ */
+export function getNumericRange(token: string, min: number, max: number): number[] {
+  const key = `${min}:${max}:${token}`;
+  const cached = rangeCache.get(key);
+
+  if (cached) {
+    return cached;
+  }
+
+  const node = parseExpression(token);
+  const values = node ? expandValues(node, { max, min }) : undefined;
+
+  if (!values) {
+    throw new Error('Schedule expression is not valid!');
+  }
+
+  if (rangeCache.size >= RANGE_CACHE_LIMIT) {
+    const oldest = rangeCache.keys().next().value;
+
+    if (oldest !== undefined) {
+      rangeCache.delete(oldest);
+    }
+  }
+
+  // Shared across callers: treat the returned values as read-only.
+  rangeCache.set(key, values);
+
+  return values;
+}
+
+/**
+ * Replace field aliases in a token map while preserving token positions.
+ *
+ * @param {TokenMap} tokens Tokens to process
+ * @param {Partial<Record<FieldName, Field>>} fields Dialect definition of every field
+ * @returns {TokenMap} Tokens with aliases expanded
+ */
+export function applyAliases(
+  tokens: TokenMap,
+  fields: Partial<Record<FieldName, Field>>,
+): TokenMap {
+  const out: TokenMap = {};
+  for (const [name, v] of Object.entries(tokens)) {
+    if (!v || typeof v.value !== 'string') {
+      continue;
+    }
+
+    const def = fields[name as FieldName];
+    if (!def?.aliases) {
+      out[name as FieldName] = v;
+      continue;
+    }
+
+    const aliases = def.aliases;
+    const newValue = v.value.replace(aliasPattern(aliases), m =>
+      String(aliases[m.toLowerCase() as keyof typeof aliases]),
+    );
+
+    out[name as FieldName] = {
+      position: [v.position[0], v.position[0] + newValue.length],
+      value: newValue,
+    };
+  }
+
+  return out;
+}
+
+/**
+ * Collapse redundant CRON expressions into most compact form, usually
+ * related with numeric range and wildcards.
+ *
+ * Used during normalization phase.
+ *
+ * @param {string} token Token to be collapsed
+ * @param {Field} field Field rules that should be used when collapsing.
+ * @returns {string} A more compact form of the token
+ */
+export function collapseExpressions(token: string, field: Field): string {
+  const { max, min } = field;
+  const aliases = 'aliases' in field ? field.aliases : undefined;
+
+  let t = token;
+
+  // names -> numbers
+  if (aliases) {
+    t = t.replace(aliasPattern(aliases), m =>
+      String(aliases[m.toLowerCase() as keyof typeof aliases]),
+    );
+  }
+
+  if (t === '?') {
+    return '?';
+  }
+
+  // token -> value set
+  const hasStep = t.includes('/');
+  let values: number[];
+  try {
+    values = getNumericRange(t, min, max);
+  } catch {
+    return t;
+  }
+
+  if (values.length === max - min + 1) {
+    return '*';
+  }
+
+  if (hasStep) {
+    return t;
+  }
+
+  // Find shortest equivalent form
+  const parts: string[] = [];
+  for (let i = 0; i < values.length; ) {
+    let j = i;
+    while (j + 1 < values.length && values[j + 1] === values[j] + 1) {
+      j++;
+    }
+
+    if (j - i >= 2) {
+      parts.push(`${values[i]}-${values[j]}`);
+    } else {
+      for (let k = i; k <= j; k++) {
+        parts.push(String(values[k]));
+      }
+    }
+
+    i = j + 1;
+  }
+
+  return parts.join(',');
+}
+
+/**
+ * Map a day-of-week value from the parser's own convention onto `Temporal`'s
+ * convention.
+ *
+ * @param {number} value Day-of-week value in the parser's convention
+ * @param {boolean} isDoWZeroBased Whether the parser counts Sunday as 0
+ * @returns {number} Equivalent value in Temporal's convention
+ */
+function toTemporalDow(value: number, isDoWZeroBased: boolean): number {
+  const zeroBased = isDoWZeroBased ? value : value === 1 || value === 0 ? 0 : value - 1;
+
+  return zeroBased === 0 ? 7 : zeroBased;
+}
+
+/**
  * Build the matcher of a plain numeric day field.
  *
  * `dayOfMonth` values are compared against the day itself, `dayOfWeek` values
@@ -313,20 +459,20 @@ function describe(value: string, isZeroBased: boolean): string {
  *
  * @param {'dom' | 'dow'} field Which day field this matcher belongs to
  * @param {number[]} values Allowed values, already in the field's convention
- * @param {(value: number) => number} toTemporalDow Converts a `dow` value to `Temporal`'
- * @param {(year: number, month: number, day: number) => number} dayOfWeek Weekday of a date
+ * @param {boolean} isDoWZeroBased Whether day of week is zero-based
  * @returns {DayMatcher} Matcher accepting the dates the field allows
  */
 function numericDayMatcher(
   field: 'dom' | 'dow',
   values: number[],
-  toTemporalDow: (value: number) => number,
-  dayOfWeek: (year: number, month: number, day: number) => number,
+  isDoWZeroBased: boolean,
 ): DayMatcher {
   // 0 and 7 are both Sunday.
-  const allowed = new Set(field === 'dow' ? values.map(toTemporalDow) : values);
+  const allowed = new Set(
+    field === 'dow' ? values.map(value => toTemporalDow(value, isDoWZeroBased)) : values,
+  );
 
-  return (year, month, day) => allowed.has(field === 'dom' ? day : dayOfWeek(year, month, day));
+  return (year, month, day) => allowed.has(field === 'dom' ? day : weekdayOf(year, month, day));
 }
 
 /**
@@ -387,6 +533,440 @@ function toFieldRule(field: Field): FieldRule {
   };
 }
 
+/**
+ * Find the specified last day of week of the current month (e.g: last friday of the month).
+ *
+ * @param {number} year Current year
+ * @param {number} month Current month
+ * @param {number} dow Weekday numeric representation, 1 = Monday
+ * @returns {number} Numeric representation of specified last day of week of the current month
+ */
+function lastDayOfWeekInMonth(year: number, month: number, dow: number): number {
+  const days = daysInMonth(year, month);
+  const offset = (weekdayOf(year, month, days) - dow + 7) % 7;
+
+  return days - offset;
+}
+
+/**
+ * Get the last weekday of the month.
+ *
+ * @param {number} year Current year
+ * @param {number} month Current month
+ * @returns {number} Numeric representation of last weekday of the month
+ */
+function lastWeekdayOfMonth(year: number, month: number): number {
+  const last = daysInMonth(year, month);
+  const dow = weekdayOf(year, month, last);
+
+  if (dow === 6) {
+    return last - 1;
+  }
+
+  if (dow === 7) {
+    return last - 2;
+  }
+
+  return last;
+}
+
+/**
+ * Get the nearest weekday from a day.
+ *
+ * @param {number} year Current year
+ * @param {number} month Current month
+ * @param {number} target Numeric representation of the day
+ * @returns {number} Numeric representation of nearest weekday
+ */
+function nearestWeekdayToDay(year: number, month: number, target: number): number {
+  const day = Math.min(target, daysInMonth(year, month));
+  const dow = weekdayOf(year, month, day);
+
+  if (dow === 6) {
+    // Saturday -> Friday
+    return day === 1 ? 3 : day - 1;
+  }
+
+  if (dow === 7) {
+    // Sunday -> Monday
+    const last = daysInMonth(year, month);
+    return day === last ? day - 2 : day + 1;
+  }
+
+  return day;
+}
+
+/**
+ * Get nth weekday of the month.
+ *
+ * @param {number} year Current year
+ * @param {number} month Current month
+ * @param {number} dow Current weekday, 1 = Monday
+ * @param {number} n xth day to get
+ * @returns {number | null} A number representing the day of the month, or `null` if it does not exist
+ */
+function nthDayOfWeekInMonth(year: number, month: number, dow: number, n: number): number | null {
+  const days = daysInMonth(year, month);
+  const day = 1 + ((dow - weekdayOf(year, month, 1) + 7) % 7) + (n - 1) * 7;
+
+  return day <= days ? day : null;
+}
+
+/**
+ * Compile a date-of-month expression node into a day matcher.
+ *
+ * Only calendar-dependent nodes are handled here; plain numeric nodes are
+ * expanded before this is called.
+ *
+ * @param {FieldNode} node Parsed date-of-month expression
+ * @returns {DayMatcher | null} Matcher for a special node, or `null` if unsupported
+ */
+function compileDOMExpression(node: FieldNode): DayMatcher | null {
+  switch (node.type) {
+    case 'lastDay': {
+      if (node.kind === 'day') {
+        const lastDay = monthly(daysInMonth);
+
+        return (y, m, d) => d === lastDay(y, m);
+      }
+
+      const lastWeekday = monthly(lastWeekdayOfMonth);
+
+      return (y, m, d) => d === lastWeekday(y, m);
+    }
+
+    case 'nearestWeekday': {
+      const target = node.value.value;
+      const nearest = monthly((y, m) => nearestWeekdayToDay(y, m, target));
+
+      return (y, m, d) => d === nearest(y, m);
+    }
+
+    case 'lastOffset': {
+      const n = node.value.value;
+      const target = monthly((y, m) => daysInMonth(y, m) - n);
+
+      return (y, m, d) => {
+        const day = target(y, m);
+
+        return d === day && day >= 1;
+      };
+    }
+
+    default:
+      return null;
+  }
+}
+
+/**
+ * Compile a weekday expression node into a day matcher.
+ *
+ * Only calendar-dependent nodes are handled here; plain numeric nodes are
+ * expanded before this is called.
+ *
+ * @param {FieldNode} node Parsed weekday expression
+ * @param {boolean} isDoWZeroBased Whether day of week is zero-based
+ * @returns {DayMatcher | null} Matcher for a special node, or `null` if unsupported
+ */
+function compileDOWExpression(node: FieldNode, isDoWZeroBased: boolean): DayMatcher | null {
+  switch (node.type) {
+    case 'lastDay': {
+      if (node.kind !== 'day') {
+        return null;
+      }
+
+      // Bare `L` on day-of-week means Saturday, 6 in Temporal's convention.
+      return (y, m, d) => weekdayOf(y, m, d) === 6;
+    }
+
+    case 'lastDayOfWeek': {
+      const dow = toTemporalDow(node.dow.value, isDoWZeroBased);
+      const lastDow = monthly((y, m) => lastDayOfWeekInMonth(y, m, dow));
+
+      return (y, m, d) => d === lastDow(y, m);
+    }
+
+    case 'nearestWeekday': {
+      const target = node.value.value;
+      const nearest = monthly((y, m) => nearestWeekdayToDay(y, m, target));
+
+      return (y, m, d) => d === nearest(y, m);
+    }
+
+    case 'dayOfWeek': {
+      const dow = toTemporalDow(node.dow.value, isDoWZeroBased);
+      const nth = monthly((y, m) => nthDayOfWeekInMonth(y, m, dow, node.nth.value) ?? -1);
+
+      return (y, m, d) => d === nth(y, m);
+    }
+
+    case 'lastOffset': {
+      const n = node.value.value;
+      let dow = 6 - n;
+      while (dow <= 0) {
+        dow += 7;
+      }
+
+      return (y, m, d) => weekdayOf(y, m, d) === dow;
+    }
+
+    default:
+      return null;
+  }
+}
+
+/**
+ * Compile one day expression node into a matcher.
+ *
+ * @param {FieldNode} node Parsed day expression
+ * @param {'dom' | 'dow'} field Field the node belongs to
+ * @param {boolean} isDoWZeroBased Whether day of week is zero-based
+ * @param {NumericBounds} bounds Bounds of the field
+ * @returns {DayMatcher | null} Compiled matcher, or `null` if unsupported
+ */
+function compileDayNode(
+  node: FieldNode,
+  field: 'dom' | 'dow',
+  isDoWZeroBased: boolean,
+  bounds: NumericBounds,
+): DayMatcher | null {
+  const values = expandValues(node, bounds);
+
+  if (values !== undefined) {
+    return numericDayMatcher(field, values, isDoWZeroBased);
+  }
+
+  return field === 'dom' ? compileDOMExpression(node) : compileDOWExpression(node, isDoWZeroBased);
+}
+
+/**
+ * Perform compilation to day of month / week for easier comparison.
+ *
+ * @param {FieldNode | undefined} node Parsed day expression
+ * @param {'dom' | 'dow'} field Field of interest
+ * @param {boolean} isDoWZeroBased Whether day of week is zero-based
+ * @returns {CompiledDayField} A 'compiled' day field that will be used for later iteration
+ */
+function compileDayField(
+  node: FieldNode | undefined,
+  field: 'dom' | 'dow',
+  isDoWZeroBased: boolean,
+): CompiledDayField {
+  if (!node) {
+    throw new Error('Schedule expression is not valid!');
+  }
+
+  const bounds: NumericBounds = {
+    max: field === 'dom' ? 31 : 7,
+    min: field === 'dom' ? 1 : 0,
+  };
+  const values = expandValues(node, bounds);
+
+  if (values !== undefined) {
+    return {
+      hasSpecial: false,
+      matchers: [numericDayMatcher(field, values, isDoWZeroBased)],
+    };
+  }
+
+  const parts: FieldNode[] = node.type === 'multi' ? node.value : [node];
+  const matchers: DayMatcher[] = [];
+
+  for (const part of parts) {
+    const matcher = compileDayNode(part, field, isDoWZeroBased, bounds);
+
+    if (!matcher) {
+      throw new Error('Schedule expression is not valid!');
+    }
+
+    matchers.push(matcher);
+  }
+
+  return { hasSpecial: true, matchers };
+}
+
+/**
+ * Checks whether the provided expression is already normalized or not.
+ *
+ * @param {string} expr Expression to check
+ * @param {(expr: string) => NormalizedSchedule} normalize Normalizer of the parser
+ * @returns {boolean} `true` if the expression is already normalized
+ */
+export function isNormal(expr: string, normalize: (expr: string) => NormalizedSchedule): boolean {
+  return normalize(expr).value === expr;
+}
+
+/**
+ * Perform a normalization on the current expression.
+ *
+ * A normalization is a process that:
+ *   1. Removes extratenous whitespaces
+ *   2. Replaces day / month alias with numerical values
+ *   3. Simplify range operations
+ *
+ * @param {string} expr Expression to normalize
+ * @param {Record<string, string> | undefined} macros Supported macros of the parser
+ * @param {(expr: string) => TokenMap} tokenizer Tokenizer of the parser
+ * @param {Partial<Record<FieldName, Field>>} fields Dialect definition of every field
+ * @param {FieldName[]} fieldOrder Canonical field order
+ * @returns {NormalizedSchedule} Normalized expression
+ */
+function normalizeExpression(
+  expr: string,
+  macros: Record<string, string> | undefined,
+  tokenizer: (expr: string) => TokenMap,
+  fields: Partial<Record<FieldName, Field>>,
+  fieldOrder: FieldName[],
+): NormalizedSchedule {
+  if (macros && expr.trim() in macros) {
+    return {
+      tokens: tokenizer(macros[expr.trim()]),
+      value: macros[expr.trim()],
+    };
+  }
+
+  const tokens = tokenizer(expr.trim());
+  const normalizedTokens: TokenMap = {};
+
+  const collapsed: string[] = [];
+  for (const name of fieldOrder) {
+    const fieldName = name as FieldName;
+
+    if (tokens[fieldName] && fields[fieldName]) {
+      const endResult = collapseExpressions(tokens[fieldName].value, fields[fieldName]);
+      const startPos = tokens[fieldName].position[0];
+
+      collapsed.push(endResult);
+      normalizedTokens[fieldName] = {
+        position: [startPos, startPos + endResult.length],
+        value: endResult,
+      };
+    }
+  }
+
+  return {
+    tokens: normalizedTokens,
+    value: collapsed.filter(Boolean).join(' '),
+  };
+}
+
+/**
+ * Create a date time generator for the current expression.
+ *
+ * @param {string} expr Schedule expression
+ * @param {Temporal.PlainDateTime} start Starting date time
+ * @param {Partial<Record<FieldName, Field>>} fields Dialect definition of every field
+ * @param {FieldName[]} fieldOrder Canonical field order
+ * @param {(expr: string) => TokenMap} tokenizer Tokenizer of the parser
+ * @param {boolean} isDoWZeroBased Whether day of week is zero-based
+ * @returns {Generator<Temporal.PlainDateTime, unknown, unknown>} Generator object that yields
+ * `Temporal.PlainDateTime` object
+ */
+function* iterateSchedule(
+  expr: string,
+  start: Temporal.PlainDateTime,
+  fields: Partial<Record<FieldName, Field>>,
+  fieldOrder: FieldName[],
+  tokenizer: (expr: string) => TokenMap,
+  isDoWZeroBased: boolean,
+): Generator<Temporal.PlainDateTime, unknown, unknown> {
+  const tokens = applyAliases(tokenizer(expr), fields);
+  if (Object.keys(tokens).length === 0) {
+    return undefined;
+  }
+
+  const ranges: Partial<Record<FieldName, number[]>> = {};
+  for (const name of fieldOrder) {
+    const value = tokens[name]?.value;
+    if (value === undefined) {
+      continue;
+    }
+
+    if ((name === 'dayOfMonth' || name === 'dayOfWeek') && /[LW#]/.test(value)) {
+      continue;
+    }
+
+    const def = fields[name];
+    if (!def) {
+      continue;
+    }
+
+    ranges[name] = getNumericRange(value, def.min, def.max);
+  }
+
+  const domCompiled = compileDayField(
+    parseExpression(tokens.dayOfMonth?.value ?? ''),
+    'dom',
+    isDoWZeroBased,
+  );
+  const dowCompiled = compileDayField(
+    parseExpression(tokens.dayOfWeek?.value ?? ''),
+    'dow',
+    isDoWZeroBased,
+  );
+
+  const isDomWild = ['*', '?'].includes(tokens.dayOfMonth?.value ?? '');
+  const isDowWild = ['*', '?'].includes(tokens.dayOfWeek?.value ?? '');
+
+  const hasSeconds = tokens.second !== undefined;
+
+  if (!ranges.month || !ranges.hour || !ranges.minute) {
+    return;
+  }
+
+  const ticker = createTicker({
+    days: createDayPlanner(domCompiled, dowCompiled, isDomWild, isDowWild),
+    hours: ranges.hour,
+    minutes: ranges.minute,
+    months: ranges.month,
+    years: ranges.year,
+  });
+
+  let cursor: Position = {
+    day: start.day,
+    hour: start.hour,
+    minute: hasSeconds ? start.minute : start.minute + 1,
+    month: start.month,
+    second: 0,
+    year: start.year,
+  };
+
+  while (true) {
+    const matched = ticker.seek(cursor);
+
+    if (matched === null) {
+      return;
+    }
+
+    if (hasSeconds && ranges.second) {
+      const pastStart = Temporal.PlainDateTime.compare(matched, start) > 0;
+      const { day, hour, minute, month, year } = matched;
+
+      for (const sec of ranges.second) {
+        if (
+          !pastStart &&
+          Temporal.PlainDateTime.compare(matched.with({ second: sec }), start) <= 0
+        ) {
+          continue;
+        }
+
+        yield new Temporal.PlainDateTime(year, month, day, hour, minute, sec);
+      }
+    } else {
+      yield matched;
+    }
+
+    cursor = {
+      day: matched.day,
+      hour: matched.hour,
+      minute: matched.minute + 1,
+      month: matched.month,
+      second: 0,
+      year: matched.year,
+    };
+  }
+}
+
 export function createScheduleParser({
   fields,
   fieldOrder,
@@ -401,305 +981,7 @@ export function createScheduleParser({
   }
 
   return {
-    applyAliases(tokens: TokenMap): TokenMap {
-      const out: TokenMap = {};
-      for (const [name, v] of Object.entries(tokens)) {
-        if (!v || typeof v.value !== 'string') {
-          continue;
-        }
-
-        const def = fields[name as keyof typeof fields];
-        if (!def?.aliases) {
-          out[name as FieldName] = v;
-          continue;
-        }
-
-        const aliases = def.aliases;
-        const newValue = v.value.replace(aliasPattern(aliases), m =>
-          String(aliases[m.toLowerCase() as keyof typeof aliases]),
-        );
-
-        out[name as FieldName] = {
-          position: [v.position[0], v.position[0] + newValue.length],
-          value: newValue,
-        };
-      }
-
-      return out;
-    },
-
-    /**
-     * Collapse redundant CRON expressions into most compact form, usually
-     * related with numeric range and wildcards.
-     *
-     * Used during normalization phase.
-     *
-     * @param {string} token Token to be collapsed
-     * @param {Field} field Field rules that should be used when collapsing.
-     * @returns {string} A more compact form of the token
-     */
-    collapseExpressions(token: string, field: Field): string {
-      const { max, min } = field;
-      const aliases = 'aliases' in field ? field.aliases : undefined;
-
-      let t = token;
-
-      // names -> numbers
-      if (aliases) {
-        t = t.replace(aliasPattern(aliases), m =>
-          String(aliases[m.toLowerCase() as keyof typeof aliases]),
-        );
-      }
-
-      if (t === '?') {
-        return '?';
-      }
-
-      // token -> value set
-      const hasStep = t.includes('/');
-      let values: number[];
-      try {
-        values = this.getNumericRange(t, min, max);
-      } catch {
-        return t;
-      }
-
-      if (values.length === max - min + 1) {
-        return '*';
-      }
-
-      if (hasStep) {
-        return t;
-      }
-
-      // Find shortest equivalent form
-      const parts: string[] = [];
-      for (let i = 0; i < values.length; ) {
-        let j = i;
-        while (j + 1 < values.length && values[j + 1] === values[j] + 1) {
-          j++;
-        }
-
-        if (j - i >= 2) {
-          parts.push(`${values[i]}-${values[j]}`);
-        } else {
-          for (let k = i; k <= j; k++) {
-            parts.push(String(values[k]));
-          }
-        }
-
-        i = j + 1;
-      }
-
-      return parts.join(',');
-    },
-
-    /**
-     * Perform compilation to day of month / week for easier comparison
-     *
-     * @param {string} token Expression to validate
-     * @param {string} field Field of interest, may be `dom` or `dow`
-     * @returns {CompiledDayField} A 'compiled' day field that will be used
-     * for later iteration
-     */
-    compileDayField(token: string, field: 'dom' | 'dow'): CompiledDayField {
-      const min = field === 'dom' ? 1 : 0;
-      const max = field === 'dom' ? 31 : 7;
-      const dayOfWeekFn = this.dayOfWeek;
-      const toTemporalDow = this.toTemporalDow;
-
-      if (!/[LW#]/.test(token)) {
-        const values = this.getNumericRange(token, min, max);
-
-        return {
-          hasSpecial: false,
-          matchers: [numericDayMatcher(field, values, toTemporalDow, dayOfWeekFn)],
-        };
-      }
-
-      const compileOne =
-        field === 'dom' ? this.compileDOMToken.bind(this) : this.compileDOWToken.bind(this);
-      const matchers: DayMatcher[] = [];
-
-      for (const part of token.split(',')) {
-        const special = compileOne(part);
-
-        if (special) {
-          matchers.push(special);
-          continue;
-        }
-
-        const values = this.getNumericRange(part, min, max);
-
-        matchers.push(numericDayMatcher(field, values, toTemporalDow, dayOfWeekFn));
-      }
-
-      return { hasSpecial: true, matchers };
-    },
-
-    /**
-     * Compile Date expression to create date matching utilities.
-     *
-     * @param {string} expr Date of Month expression
-     * @returns A `DayMatcher` object if the expression is not a wildcard.
-     * `null` otherwise.
-     */
-    compileDOMToken(expr: string): DayMatcher | null {
-      const lastWeekdayOfMonth = this.lastWeekdayOfMonth.bind(this);
-      const nearestWeekdayToDay = this.nearestWeekdayToDay.bind(this);
-
-      if (expr === 'L') {
-        const lastDay = monthly(daysInMonth);
-
-        return (y, m, d) => d === lastDay(y, m);
-      }
-
-      if (expr === 'LW') {
-        const lastWeekday = monthly(lastWeekdayOfMonth);
-
-        return (y, m, d) => d === lastWeekday(y, m);
-      }
-
-      const w = /^(\d+)W$/.exec(expr);
-      if (w) {
-        const target = Number(w[1]);
-        const nearest = monthly((y, m) => nearestWeekdayToDay(y, m, target));
-
-        return (y, m, d) => d === nearest(y, m);
-      }
-
-      const lx = /^L-(\d+)$/.exec(expr);
-      if (lx) {
-        const n = Number(lx[1]);
-        const target = monthly((y, m) => daysInMonth(y, m) - n);
-
-        return (y, m, d) => {
-          const day = target(y, m);
-
-          return d === day && day >= 1;
-        };
-      }
-
-      return null;
-    },
-
-    /**
-     * Compile Weekday expression to create date matching utilities.
-     *
-     * @param {string} token Weekday expression
-     * @returns A `DayMatcher` object if the expression is not a wildcard.
-     * `null` otherwise.
-     */
-    compileDOWToken(token: string): DayMatcher | null {
-      // 1=Mon..7=Sun
-      const dayOfWeek = this.dayOfWeek.bind(this);
-      const lastDayOfWeekInMonth = this.lastDayOfWeekInMonth.bind(this);
-      const nearestWeekdayToDay = this.nearestWeekdayToDay.bind(this);
-      const nthDayOfWeekInMonth = this.nthDayOfWeekInMonth.bind(this);
-
-      if (token === 'L') {
-        return (y, m, d) => dayOfWeek(y, m, d) === 6;
-      }
-      const l = /^(\d+)L$/.exec(token);
-      if (l) {
-        const dow = this.toTemporalDow(Number(l[1]));
-        const lastDow = monthly((y, m) => lastDayOfWeekInMonth(y, m, dow));
-
-        return (y, m, d) => d === lastDow(y, m);
-      }
-      const w = /^(\d+)W$/.exec(token);
-      if (w) {
-        const target = Number(w[1]);
-        const nearest = monthly((y, m) => nearestWeekdayToDay(y, m, target));
-
-        return (y, m, d) => d === nearest(y, m);
-      }
-      const hash = /^(\d+)#(\d+)$/.exec(token);
-      if (hash) {
-        const dow = this.toTemporalDow(Number(hash[1]));
-        const n = Number(hash[2]);
-        const nth = monthly((y, m) => nthDayOfWeekInMonth(y, m, dow, n) ?? -1);
-
-        return (y, m, d) => d === nth(y, m);
-      }
-
-      // L-x
-      const lx = /^L-(\d+)$/.exec(token);
-      if (lx) {
-        const n = Number(lx[1]);
-        let dow = 6 - n;
-        while (dow <= 0) {
-          dow += 7;
-        }
-
-        return (y, m, d) => dayOfWeek(y, m, d) === dow;
-      }
-
-      return null;
-    },
     convert,
-
-    /**
-     * Get the weekday of current date
-     *
-     * @param {number} year Current year
-     * @param {number} month Current month
-     * @param {number} day Current date
-     * @returns {number} Numeric weekday representation
-     */
-    dayOfWeek(year: number, month: number, day: number): number {
-      return weekdayOf(year, month, day);
-    },
-
-    /**
-     * Get possible numerical range from a schedule token.
-     *
-     * Do note that this function doesn't check if the token is valid or not, it just assumes that
-     * it's valid. If it's somehow invalid, it will throw an Error object with _unfriendly_ message.
-     *
-     * @param {string} token Expression token
-     * @param {number} min Numeric lower bound of the token
-     * @param {number} max Numeric upper bound of the token
-     * @returns {number[]} Valid numerical range of the token
-     */
-    getNumericRange(token: string, min: number, max: number): number[] {
-      const key = `${min}:${max}:${token}`;
-      const cached = rangeCache.get(key);
-
-      if (cached) {
-        return cached;
-      }
-
-      const node = parseExpression(token);
-      const values = node ? expandValues(node, { max, min }) : undefined;
-
-      if (!values) {
-        throw new Error('Schedule expression is not valid!');
-      }
-
-      if (rangeCache.size >= RANGE_CACHE_LIMIT) {
-        const oldest = rangeCache.keys().next().value;
-
-        if (oldest !== undefined) {
-          rangeCache.delete(oldest);
-        }
-      }
-
-      // Shared across callers: treat the returned values as read-only.
-      rangeCache.set(key, values);
-
-      return values;
-    },
-
-    /**
-     * Checks whether the provided expression is already normalized or not.
-     *
-     * @param {string} expr Expression to check
-     * @returns A boolean
-     */
-    isNormal(expr: string): boolean {
-      return this.normalize(expr).value === expr;
-    },
 
     /**
      * Create a date time generator for the current expression.
@@ -709,216 +991,21 @@ export function createScheduleParser({
      * @returns {Generator<Temporal.PlainDateTime, unknown, unknown>} Generator object that yields
      * `Temporal.PlainDateTime` object
      */
-    *iterate(
+    iterate(
       expr: string,
       start: Temporal.PlainDateTime,
     ): Generator<Temporal.PlainDateTime, unknown, unknown> {
-      const tokens = this.applyAliases(tokenizer(expr));
-      if (Object.keys(tokens).length === 0) {
-        return undefined;
-      }
-
-      const ranges: Partial<Record<FieldName, number[]>> = {};
-      for (const name of fieldOrder) {
-        const value = tokens[name]?.value;
-        if (value === undefined) {
-          continue;
-        }
-
-        if ((name === 'dayOfMonth' || name === 'dayOfWeek') && /[LW#]/.test(value)) {
-          continue;
-        }
-
-        const def = fields[name];
-        if (!def) {
-          continue;
-        }
-
-        ranges[name] = this.getNumericRange(value, def.min, def.max);
-      }
-
-      const domCompiled = this.compileDayField(tokens.dayOfMonth?.value ?? '', 'dom');
-      const dowCompiled = this.compileDayField(tokens.dayOfWeek?.value ?? '', 'dow');
-
-      const isDomWild = ['*', '?'].includes(tokens.dayOfMonth?.value ?? '');
-      const isDowWild = ['*', '?'].includes(tokens.dayOfWeek?.value ?? '');
-
-      const hasSeconds = tokens.second !== undefined;
-
-      if (!ranges.month || !ranges.hour || !ranges.minute) {
-        return;
-      }
-
-      const ticker = createTicker({
-        days: createDayPlanner(domCompiled, dowCompiled, isDomWild, isDowWild),
-        hours: ranges.hour,
-        minutes: ranges.minute,
-        months: ranges.month,
-        years: ranges.year,
-      });
-
-      let cursor: Position = {
-        day: start.day,
-        hour: start.hour,
-        minute: hasSeconds ? start.minute : start.minute + 1,
-        month: start.month,
-        second: 0,
-        year: start.year,
-      };
-
-      while (true) {
-        const matched = ticker.seek(cursor);
-
-        if (matched === null) {
-          return;
-        }
-
-        if (hasSeconds && ranges.second) {
-          const pastStart = Temporal.PlainDateTime.compare(matched, start) > 0;
-          const { day, hour, minute, month, year } = matched;
-
-          for (const sec of ranges.second) {
-            if (
-              !pastStart &&
-              Temporal.PlainDateTime.compare(matched.with({ second: sec }), start) <= 0
-            ) {
-              continue;
-            }
-
-            yield new Temporal.PlainDateTime(year, month, day, hour, minute, sec);
-          }
-        } else {
-          yield matched;
-        }
-
-        cursor = {
-          day: matched.day,
-          hour: matched.hour,
-          minute: matched.minute + 1,
-          month: matched.month,
-          second: 0,
-          year: matched.year,
-        };
-      }
-    },
-
-    /**
-     * Find the the specified last day of week of the current month (e.g: last friday of the month)
-     *
-     * @param {number} year Current year
-     * @param {number} month Current month
-     * @param {number} dow Weekday numeric representation
-     * @returns {number} Numeric representation of specified last day of week of the current month
-     */
-    lastDayOfWeekInMonth(year: number, month: number, dow: number): number {
-      const days = daysInMonth(year, month);
-      const offset = (weekdayOf(year, month, days) - dow + 7) % 7;
-
-      return days - offset;
-    },
-
-    /**
-     * Get the last weekday of the month
-     *
-     * @param {number} year Current year
-     * @param {number} month Current month
-     * @returns {number} Numeric representation of last weekday of the month
-     */
-    lastWeekdayOfMonth(year: number, month: number): number {
-      const last = daysInMonth(year, month);
-      const dow = this.dayOfWeek(year, month, last);
-      if (dow === 6) {
-        return last - 1;
-      }
-      if (dow === 7) {
-        return last - 2;
-      }
-
-      return last;
-    },
-
-    /**
-     * Get the nearest weekday from a day.
-     *
-     * @param {number} year Current year
-     * @param {number} month Current month
-     * @param {number} target Numeric representation of the day
-     * @returns {number} Numeric representation of nearest weekday
-     */
-    nearestWeekdayToDay(year: number, month: number, target: number): number {
-      const day = Math.min(target, daysInMonth(year, month));
-      const dow = this.dayOfWeek(year, month, day);
-      if (dow === 6) {
-        // Saturday -> Friday
-        return day === 1 ? 3 : day - 1;
-      }
-      if (dow === 7) {
-        // Sunday -> Monday
-        const last = daysInMonth(year, month);
-        return day === last ? day - 2 : day + 1;
-      }
-      return day;
+      return iterateSchedule(expr, start, fields, fieldOrder, tokenizer, isDoWZeroBased);
     },
 
     /**
      * Perform a normalization on the current expression.
      *
-     * A normalization is a process that:
-     *   1. Removes extratenous whitespaces
-     *   2. Replaces day / month alias with numerical values
-     *   3. Simplify range operations
-     *
      * @param {string} expr Expression to normalize
-     * @returns {string} Normalized expression
+     * @returns {NormalizedSchedule} Normalized expression
      */
     normalize(expr: string): NormalizedSchedule {
-      if (macros && expr.trim() in macros) {
-        return {
-          tokens: tokenizer(macros[expr.trim()]),
-          value: macros[expr.trim()],
-        };
-      }
-
-      const tokens = tokenizer(expr.trim());
-      const normalizedTokens: TokenMap = {};
-
-      const collapsed: string[] = [];
-      for (const name of fieldOrder) {
-        const fieldName = name as FieldName;
-
-        if (tokens[fieldName] && fields[fieldName]) {
-          const endResult = this.collapseExpressions(tokens[fieldName].value, fields[fieldName]);
-          const startPos = tokens[fieldName].position[0];
-
-          collapsed.push(endResult);
-          normalizedTokens[fieldName] = {
-            position: [startPos, startPos + endResult.length],
-            value: endResult,
-          };
-        }
-      }
-
-      return {
-        tokens: normalizedTokens,
-        value: collapsed.filter(Boolean).join(' '),
-      };
-    },
-
-    /**
-     * Get nth weekday of the month.
-     *
-     * @param {number} year Current year
-     * @param {number} month Current month
-     * @param {number} dow Current weekday
-     * @param {number} n xth day to get
-     * @returns {number | null} A number representing weekday. in Temporal
-     * value instead of Date
-     */
-    nthDayOfWeekInMonth(year: number, month: number, dow: number, n: number): number | null {
-      const days = daysInMonth(year, month);
-      const day = 1 + ((dow - weekdayOf(year, month, 1) + 7) % 7) + (n - 1) * 7;
-
-      return day <= days ? day : null;
+      return normalizeExpression(expr, macros, tokenizer, fields, fieldOrder);
     },
 
     process(expr: string): ReturnType<ScheduleParser['process']> {
@@ -928,11 +1015,18 @@ export function createScheduleParser({
       if (trimmedExpr.startsWith('@') && macros) {
         // it's complete
         if (trimmedExpr in macros) {
-          const normalized = this.normalize(expr);
+          const normalized = normalizeExpression(expr, macros, tokenizer, fields, fieldOrder);
 
           return {
             descriptor: describe(normalized.value, isDoWZeroBased),
-            generator: this.iterate(macros[trimmedExpr], Temporal.Now.plainDateTimeISO()),
+            generator: iterateSchedule(
+              macros[trimmedExpr],
+              Temporal.Now.plainDateTimeISO(),
+              fields,
+              fieldOrder,
+              tokenizer,
+              isDoWZeroBased,
+            ),
             normal: false,
             status: 'valid',
             tokens: tokenizer(macros[trimmedExpr]),
@@ -966,7 +1060,7 @@ export function createScheduleParser({
 
       // use non-trimmed version when tokenizing for UI!
       const tokens = tokenizer(expr);
-      const normalizedTokens = this.applyAliases(tokenizer(trimmedExpr));
+      const normalizedTokens = applyAliases(tokenizer(trimmedExpr), fields);
       const error: FieldName[] = [];
 
       for (const [token, v] of Object.entries(normalizedTokens)) {
@@ -985,7 +1079,9 @@ export function createScheduleParser({
       if (error.length > 0) {
         return {
           error,
-          normal: this.isNormal(trimmedExpr),
+          normal:
+            normalizeExpression(trimmedExpr, macros, tokenizer, fields, fieldOrder).value ===
+            trimmedExpr,
           status: 'invalid',
           tokens,
         };
@@ -997,7 +1093,9 @@ export function createScheduleParser({
       if (availableTokens < requiredFields) {
         return {
           error: [],
-          normal: this.isNormal(trimmedExpr),
+          normal:
+            normalizeExpression(trimmedExpr, macros, tokenizer, fields, fieldOrder).value ===
+            trimmedExpr,
           status: 'incomplete',
           tokens,
         };
@@ -1008,7 +1106,9 @@ export function createScheduleParser({
       if (rawTokens > fieldOrder.length) {
         return {
           error: [],
-          normal: this.isNormal(trimmedExpr),
+          normal:
+            normalizeExpression(trimmedExpr, macros, tokenizer, fields, fieldOrder).value ===
+            trimmedExpr,
           status: 'invalid',
           tokens,
         };
@@ -1016,13 +1116,20 @@ export function createScheduleParser({
 
       // Normalize once: both the `normal` flag and the descriptor need it, and
       // it is the most expensive step after `cronstrue`.
-      const normalized = this.normalize(trimmedExpr);
+      const normalized = normalizeExpression(trimmedExpr, macros, tokenizer, fields, fieldOrder);
       const normal = normalized.value === trimmedExpr;
 
       try {
         return {
           descriptor: describe(normalized.value, isDoWZeroBased),
-          generator: this.iterate(trimmedExpr, Temporal.Now.plainDateTimeISO()),
+          generator: iterateSchedule(
+            trimmedExpr,
+            Temporal.Now.plainDateTimeISO(),
+            fields,
+            fieldOrder,
+            tokenizer,
+            isDoWZeroBased,
+          ),
           normal,
           status: 'valid',
           tokens,
@@ -1036,19 +1143,6 @@ export function createScheduleParser({
           tokens,
         };
       }
-    },
-
-    /**
-     * Map a day-of-week value from the parser's own convention onto
-     * `Temporal`'s convention
-     *
-     * @param {number} value Day-of-week value in the parser's convention
-     * @returns {number} Equivalent value in Temporal's convention
-     */
-    toTemporalDow(value: number): number {
-      const zeroBased = isDoWZeroBased ? value : value === 1 || value === 0 ? 0 : value - 1;
-
-      return zeroBased === 0 ? 7 : zeroBased;
     },
   };
 }
