@@ -22,6 +22,7 @@ import type {
   StepExpression,
   WildcardExpression,
 } from '@/types/lexer';
+import { isMultiExpression, isNumericExpression, isRangeExpression } from '../guards';
 
 const NUMERIC_PATTERN = /^\d+$/;
 const NEAREST_WEEKDAY_PATTERN = /^\d+W$/;
@@ -333,7 +334,7 @@ function parseMultiExpression(expr: string): MultiExpression | undefined {
   }
 
   const exprs = tokens.map(token => parseExpression(token));
-  if (exprs.some(expr => expr === undefined || expr.type === 'multi')) {
+  if (exprs.some(expr => expr === undefined || isMultiExpression(expr))) {
     return undefined;
   }
 
@@ -443,10 +444,10 @@ function collect(node: FieldNode, bounds: NumericBounds, out: Set<number>): bool
       let from = bounds.min;
       let to = bounds.max;
 
-      if (node.value.type === 'range') {
+      if (isRangeExpression(node.value)) {
         from = node.value.min.value;
         to = node.value.max.value;
-      } else if (node.value.type === 'numeric') {
+      } else if (isNumericExpression(node.value)) {
         from = node.value.value;
       }
 

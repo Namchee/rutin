@@ -2,6 +2,7 @@ import { toString as describeSchedule } from 'cronstrue';
 import { Temporal } from 'temporal-polyfill/full';
 import type { FieldNode } from '@/types/lexer';
 import type { FieldName, NormalizedSchedule, ScheduleFormat, TokenMap } from '@/types/schedule';
+import { isMultiExpression } from '../guards';
 import { expandValues, type NumericBounds, parseExpression } from './expression';
 import { createTicker, daysInMonth, type Position, weekdayOf } from './ticker';
 import type { ScheduleParser } from './types';
@@ -769,7 +770,7 @@ function compileDayField(
     };
   }
 
-  const parts: FieldNode[] = node.type === 'multi' ? node.value : [node];
+  const parts: FieldNode[] = isMultiExpression(node) ? node.value : [node];
   const matchers: DayMatcher[] = [];
 
   for (const part of parts) {

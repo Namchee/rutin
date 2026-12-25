@@ -4,6 +4,7 @@
 
 import type { FieldNode } from '@/types/lexer';
 import type { FieldName } from '@/types/schedule';
+import { isAliasExpression, isNumericExpression, isWildcardExpression } from '../guards';
 import { parseExpression } from './expression';
 
 export type ValidationErrorReason = 'malformed' | 'outOfRange' | 'unsupported';
@@ -104,7 +105,7 @@ function checkNumeric(
   rule: FieldRule,
   errors: ValidationError[],
 ): void {
-  if (node.type !== 'alias' && node.type !== 'numeric') {
+  if (!isAliasExpression(node) && !isNumericExpression(node)) {
     return;
   }
 
@@ -136,7 +137,7 @@ function checkStep(
   visit(field, node.value, rule, errors);
 
   // Step doesn't allow `?` wildcard
-  if (node.value.type === 'wildcard' && node.value.kind === '?') {
+  if (isWildcardExpression(node.value) && node.value.kind === '?') {
     fail(field, node, 'malformed', errors);
   }
 
