@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { parseExpression } from '../expression';
 import {
   BASIC_NODES,
   DAY_OF_MONTH_NODES,
@@ -7,7 +8,7 @@ import {
   LAST_DAY_ONLY,
   ONLY_STAR,
   STAR_OR_QUESTION,
-  validateToken,
+  validateExpression,
 } from './validator';
 
 const SECOND: FieldRule = { allow: BASIC_NODES, max: 59, min: 0 };
@@ -27,13 +28,26 @@ const DOW: FieldRule = {
   wildcardKinds: STAR_OR_QUESTION,
 };
 
-function reasons(field: 'second' | 'dayOfMonth' | 'dayOfWeek', token: string): string[] {
-  const rule = field === 'second' ? SECOND : field === 'dayOfMonth' ? DOM : DOW;
+function validate(field: 'second' | 'dayOfMonth' | 'dayOfWeek', token: string, rule?: FieldRule) {
+  const fieldRule = rule ?? (field === 'second' ? SECOND : field === 'dayOfMonth' ? DOM : DOW);
+  const node = parseExpression(token);
 
-  return validateToken(field, token, rule).map(error => error.reason);
+  if (!node) {
+    throw new Error(`Expected ${token} to parse`);
+  }
+
+  return validateExpression(field, node, fieldRule);
 }
 
-describe('validateToken: bounds', () => {
+function reasons(
+  field: 'second' | 'dayOfMonth' | 'dayOfWeek',
+  token: string,
+  rule?: FieldRule,
+): string[] {
+  return validate(field, token, rule).map(error => error.reason);
+}
+
+describe('validateExpression: bounds', () => {
   it.each(['0', '1', '30', '59'])('accepts numeric %s', token => {
     expect(reasons('second', token)).toEqual([]);
   });
@@ -59,14 +73,9 @@ describe('validateToken: bounds', () => {
   it('rejects a zero step', () => {
     expect(reasons('second', '0/0')).toEqual(['malformed']);
   });
-
-  it('reports tokens that do not parse as malformed', () => {
-    expect(reasons('second', 'x')).toEqual(['malformed']);
-    expect(reasons('second', '1,,2')).toEqual(['malformed']);
-  });
 });
 
-describe('validateToken: dialect gating', () => {
+describe('validateExpression: dialect gating', () => {
   it.each([
     '@daily',
     'MON',
@@ -115,8 +124,8 @@ describe('validateToken: dialect gating', () => {
   it('honours wildcardKinds', () => {
     const starOnly: FieldRule = { allow: DAY_OF_MONTH_NODES, max: 31, min: 1 };
 
-    expect(validateToken('dayOfMonth', '?', starOnly)).toMatchObject([{ reason: 'unsupported' }]);
-    expect(validateToken('dayOfMonth', '*', starOnly)).toEqual([]);
+    expect(reasons('dayOfMonth', '?', starOnly)).toEqual(['unsupported']);
+    expect(reasons('dayOfMonth', '*', starOnly)).toEqual([]);
     expect(ONLY_STAR.has('*')).toBe(true);
   });
 

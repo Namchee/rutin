@@ -14,7 +14,7 @@ import {
   BASIC_NODES,
   type FieldRule,
   type LastDayKind,
-  validateToken,
+  validateExpression,
   type WildcardKind,
 } from './validator';
 
@@ -1076,7 +1076,12 @@ export function createScheduleParser({
           continue;
         }
 
-        if (validateToken(fieldName, v.value, rule).length > 0) {
+        const node = parseExpression(v.value);
+        const errors = node
+          ? validateExpression(fieldName, node, rule)
+          : [{ field: fieldName, reason: 'malformed' as const, token: v.value }];
+
+        if (errors.length > 0) {
           error.push(fieldName);
         }
       }
