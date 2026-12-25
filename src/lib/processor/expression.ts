@@ -462,8 +462,7 @@ function collect(node: FieldNode, bounds: NumericBounds, out: Set<number>): bool
       return node.value.every(child => collect(child, bounds, out));
 
     default:
-      // Day-of-month and day-of-week specials do not expand to a plain set of
-      // numbers; the caller compiles them into matchers instead.
+      // Day-of-month and day-of-week specials do not expand.
       return false;
   }
 }
