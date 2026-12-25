@@ -1,6 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import type { FieldNode } from '@/types/lexer';
-import { parseExpression } from './expression';
 import {
   BASIC_NODES,
   DAY_OF_MONTH_NODES,

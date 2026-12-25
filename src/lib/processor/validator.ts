@@ -4,8 +4,7 @@
 
 import type { FieldNode } from '@/types/lexer';
 import type { FieldName } from '@/types/schedule';
-import { isAliasExpression, isNumericExpression, isWildcardExpression } from '../guards';
-import { parseExpression } from './expression';
+import { isAliasExpression, isNumericExpression, isWildcardExpression, parseExpression } from '../expression';
 
 export type ValidationErrorReason = 'malformed' | 'outOfRange' | 'unsupported';
 

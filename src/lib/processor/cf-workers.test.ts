@@ -2,11 +2,11 @@ import { Temporal } from 'temporal-polyfill/full';
 import { describe, expect, it } from 'vitest';
 import type { ScheduleFormat } from '@/types/schedule';
 
-import { Parsers } from '../parsers';
+import { Processors } from '../processors';
 import { CloudflareWorkersParser } from './cf-workers';
 
 function convert(expr: string, from: ScheduleFormat): string {
-  const { tokens } = Parsers[from].normalize(expr);
+  const { tokens } = Processors[from].normalize(expr);
   return CloudflareWorkersParser.convert(tokens, expr, from).value;
 }
 

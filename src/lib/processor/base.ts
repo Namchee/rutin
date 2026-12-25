@@ -2,8 +2,12 @@ import { toString as describeSchedule } from 'cronstrue';
 import { Temporal } from 'temporal-polyfill/full';
 import type { FieldNode } from '@/types/lexer';
 import type { FieldName, NormalizedSchedule, ScheduleFormat, TokenMap } from '@/types/schedule';
-import { isMultiExpression } from '../guards';
-import { expandValues, type NumericBounds, parseExpression } from './expression';
+import {
+  expandValues,
+  isMultiExpression,
+  type NumericBounds,
+  parseExpression,
+} from '../expression';
 import { createTicker, daysInMonth, type Position, weekdayOf } from './ticker';
 import type { ScheduleParser } from './types';
 import {
@@ -417,7 +421,7 @@ export function collapseExpressions(token: string, field: Field): string {
 
   // Find shortest equivalent form
   const parts: string[] = [];
-  for (let i = 0; i < values.length; ) {
+  for (let i = 0; i < values.length;) {
     let j = i;
     while (j + 1 < values.length && values[j + 1] === values[j] + 1) {
       j++;
