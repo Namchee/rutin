@@ -60,7 +60,7 @@ function describeTimePart(unit: string, expr?: Expression): string {
   }
 
   if (isRangeExpression(expr)) {
-    return `at ${unit}s ${expr.min.value} through ${expr.max.value}`;
+    return `${unit}s ${expr.min.value} through ${expr.max.value}`;
   }
 
   // shouldn't hit here?
@@ -84,23 +84,33 @@ function describeTime(second?: Expression, minute?: Expression, hour?: Expressio
     return descriptions;
   }
 
-  descriptions.push(describeTimePart('second', second));
+  // special case: 0 <minute> *
+  if (isNumericExpression(second) && second.value === 0 && isWildcardExpression(hour) && isNumericExpression(minute)) {
+    descriptions.push(describeTimePart('minute', minute));
+    descriptions.push(describeTimePart('hour', hour));
+
+    return descriptions;
+  }
 
   // special case
-  if (isNumericExpression(minute) && isNumericExpression(hour)) {
+  if (isNumericExpression(minute) && isNumericExpression(hour) && isNumericExpression(second) && second.value === 0) {
     descriptions.push(describeClock(hour, minute));
     return descriptions;
   }
 
-  if (!isWildcardExpression(minute)) {
+  descriptions.push(describeTimePart('second', second));
+
+  // A wildcard minute is already implied by a wildcard second.
+  if (!isWildcardExpression(minute) || !isWildcardExpression(second)) {
     descriptions.push(describeTimePart('minute', minute));
   }
 
+  // An explicit hour must always be described
   if (!isWildcardExpression(hour)) {
     descriptions.push(describeTimePart('hour', hour));
   }
 
-  return descriptions;
+  return descriptions.filter(Boolean);
 }
 
 export function describe(expr: Partial<Record<FieldName, Expression>>) {
