@@ -1,7 +1,7 @@
 import type { Expression, NumericExpression } from '@/types/lexer';
 import type { FieldName } from '@/types/schedule';
 
-import { isMultiExpression, isNumericExpression, isRangeExpression, isStepExpression, isWildcardExpression } from './guards';
+import { isMultiExpression, isNumericExpression, isRangeExpression, isStepExpression, isWildcardExpression } from './expression';
 
 function ordinalSuffix(value: number) {
   const remainder = value % 100;
@@ -99,6 +99,19 @@ function describeHour(expr: Expression) {
 function describeTime(second: Expression, minute: Expression, hour: Expression): string[] {
   const descriptions: string[] = [];
 
+  if (isNumericExpression(second) && second.value === 0 && isWildcardExpression(hour) && isWildcardExpression(minute)) {
+    descriptions.push('at the start of every minute');
+
+    return descriptions;
+  }
+
+  if (isNumericExpression(second) && second.value === 0 && isWildcardExpression(hour) && isNumericExpression(minute) && minute.value === 0) {
+    descriptions.push('at the start of every hour');
+
+    return descriptions;
+  }
+
+
   if (isWildcardExpression(second)) {
     descriptions.push('every second');
 
@@ -113,23 +126,12 @@ function describeTime(second: Expression, minute: Expression, hour: Expression):
     }
 
     if (!isWildcardExpression(hour)) {
-
+      descriptions.push(describeHour(hour));
     }
 
     return descriptions;
   }
 
-  if (isNumericExpression(second) && second.value === 0 && isWildcardExpression(hour) && isWildcardExpression(minute)) {
-    descriptions.push('at the start of every minute');
-
-    return descriptions;
-  }
-
-  if (isNumericExpression(second) && second.value === 0 && isWildcardExpression(hour) && isNumericExpression(minute) && minute.value === 0) {
-    descriptions.push('at the start of every hour');
-
-    return descriptions;
-  }
 
   return descriptions;
 }
