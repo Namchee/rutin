@@ -2,10 +2,10 @@ import type { Expression } from '@/types/lexer';
 import type { FieldName } from '@/types/schedule';
 
 import {
+  isAliasExpression,
   isLastDayExpression,
   isLastOffsetExpression,
   isMultiExpression,
-  isNearestWeekdayExpression,
   isNumericExpression,
   isRangeExpression,
   isStepExpression,
@@ -21,6 +21,8 @@ interface DatePart {
   kind: 'dayOfMonth' | 'dayOfWeek' | 'month' | 'year';
   text: string;
 }
+
+const MONTH_MAP = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
 function describeClock(hour: number, minute: number): string {
   if (hour === 0 && minute === 0) {
@@ -318,6 +320,57 @@ function describeDayOfMonth(expr: Expression): string {
   }
 
   // shouldn't hit here
+  return '';
+}
+
+function describeMonth(expr: Expression): string {
+  if (isMultiExpression(expr)) {
+    if (expr.value.every(isNumericExpression)) {
+      const values = expr.value.map(val => MONTH_MAP[val.value - 1]);
+
+      return formatList(values);
+    }
+
+    const parts = expr.value.map(val => describeMonth(val));
+
+    return formatList(parts);
+  }
+
+  if (isWildcardExpression(expr) && expr.kind === '*') {
+    return 'every month';
+  }
+
+  if (isNumericExpression(expr) || isAliasExpression(expr)) {
+    return MONTH_MAP[expr.value - 1];
+  }
+
+  if (isRangeExpression(expr)) {
+    return `${MONTH_MAP[expr.min.value - 1]} through ${MONTH_MAP[expr.max.value - 1]}`;
+  }
+
+  if (isStepExpression(expr)) {
+    const stepper = `${expr.step.value}${ordinalSuffix(expr.step.value)}`;
+
+    if (isWildcardExpression(expr.value)) {
+      return `every ${stepper} month`;
+    }
+
+    if (isRangeExpression(expr.value)) {
+      return `every ${stepper} month between ${MONTH_MAP[expr.value.min.value - 1]} and ${MONTH_MAP[expr.value.max.value - 1]}`;
+    }
+
+    return `every ${stepper} month starting from ${MONTH_MAP[expr.value.value - 1]}`;
+  }
+
+  // shouldn't hit here
+  return '';
+}
+
+function describeDayOfWeek(expr: Expression): string {
+  return '';
+}
+
+function describeYear(expr: Expression): string {
   return '';
 }
 
