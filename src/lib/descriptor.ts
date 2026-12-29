@@ -1,10 +1,24 @@
 import type { Expression } from '@/types/lexer';
 import type { FieldName } from '@/types/schedule';
 
-import { isMultiExpression, isNumericExpression, isRangeExpression, isStepExpression, isWildcardExpression } from './expression';
+import {
+  isLastDayExpression,
+  isLastOffsetExpression,
+  isMultiExpression,
+  isNearestWeekdayExpression,
+  isNumericExpression,
+  isRangeExpression,
+  isStepExpression,
+  isWildcardExpression,
+} from './expression';
 
 interface TimePart {
   kind: 'second' | 'minute' | 'hour';
+  text: string;
+}
+
+interface DatePart {
+  kind: 'dayOfMonth' | 'dayOfWeek' | 'month' | 'year';
   text: string;
 }
 
@@ -28,10 +42,14 @@ function ordinalSuffix(value: number) {
   }
 
   switch (value % 10) {
-    case 1: return 'st';
-    case 2: return 'nd';
-    case 3: return 'rd';
-    default: return 'th';
+    case 1:
+      return 'st';
+    case 2:
+      return 'nd';
+    case 3:
+      return 'rd';
+    default:
+      return 'th';
   }
 }
 
@@ -76,7 +94,7 @@ function describeTimePart(unit: string, expr?: Expression): string {
     }
 
     if (isRangeExpression(expr.value)) {
-      return `every ${stepper} ${unit} between ${expr.value.min} to ${expr.value.max}`;
+      return `every ${stepper} ${unit} between ${expr.value.min.value} and ${expr.value.max.value}`;
     }
 
     return `every ${stepper} ${unit} starting from ${expr.value.value}`;
@@ -121,7 +139,11 @@ function connectTimeParts(parts: TimePart[]): string {
 
     if (previous.kind === 'second' && previous.text.startsWith('every ')) {
       connector = ' during ';
-    } else if (previous.kind === 'minute' && current.kind === 'hour' && previous.text === 'every minute') {
+    } else if (
+      previous.kind === 'minute' &&
+      current.kind === 'hour' &&
+      previous.text === 'every minute'
+    ) {
       connector = ' during ';
     }
 
@@ -131,80 +153,193 @@ function connectTimeParts(parts: TimePart[]): string {
   return output;
 }
 
-function describeTime(second?: Expression, minute?: Expression, hour?: Expression): TimePart[] {
-  const descriptions: TimePart[] = [];
+function describeTime(expr: Partial<Record<FieldName, Expression>>): TimePart[] {
+  const parts: TimePart[] = [];
+
+  const { second, minute, hour } = expr;
 
   // special case: 0 * *
-  if (isNumericExpression(second) && second.value === 0 && isWildcardExpression(hour) && isWildcardExpression(minute)) {
-    descriptions.push({ kind: 'minute', text: 'at the start of every minute' });
+  if (
+    isNumericExpression(second) &&
+    second.value === 0 &&
+    isWildcardExpression(hour) &&
+    isWildcardExpression(minute)
+  ) {
+    parts.push({ kind: 'minute', text: 'at the start of every minute' });
 
-    return descriptions;
+    return parts;
   }
 
   // special case: 0 0 *
-  if (isNumericExpression(second) && second.value === 0 && isWildcardExpression(hour) && isNumericExpression(minute) && minute.value === 0) {
-    descriptions.push({ kind: 'hour', text: 'at the start of every hour' });
+  if (
+    isNumericExpression(second) &&
+    second.value === 0 &&
+    isWildcardExpression(hour) &&
+    isNumericExpression(minute) &&
+    minute.value === 0
+  ) {
+    parts.push({ kind: 'hour', text: 'at the start of every hour' });
 
-    return descriptions;
+    return parts;
   }
 
   // special case: exact clock time
-  if (isNumericExpression(minute) && isNumericExpression(hour) && isNumericExpression(second) && second.value === 0) {
-    descriptions.push({ kind: 'hour', text: `at ${describeClock(hour.value, minute.value)}` });
-    return descriptions;
+  if (
+    isNumericExpression(minute) &&
+    isNumericExpression(hour) &&
+    isNumericExpression(second) &&
+    second.value === 0
+  ) {
+    parts.push({ kind: 'hour', text: `at ${describeClock(hour.value, minute.value)}` });
+    return parts;
   }
 
   // special case: multiple exact clock times
-  if (isNumericExpression(second) && second.value === 0 && isNumericExpression(minute) && isMultiExpression(hour) && hour.value.every(isNumericExpression)) {
+  if (
+    isNumericExpression(second) &&
+    second.value === 0 &&
+    isNumericExpression(minute) &&
+    isMultiExpression(hour) &&
+    hour.value.every(isNumericExpression)
+  ) {
     const labels = hour.value.map(h => describeClock(h.value, minute.value));
 
-    descriptions.push({ kind: 'hour', text: `at ${formatList(labels)}` });
+    parts.push({ kind: 'hour', text: `at ${formatList(labels)}` });
 
-    return descriptions;
+    return parts;
   }
 
-  if (isNumericExpression(second) && second.value === 0 && isNumericExpression(minute) && minute.value === 0 && !!hour) {
-    descriptions.push({ kind: 'hour', text: describeHourStart(hour) });
+  if (
+    isNumericExpression(second) &&
+    second.value === 0 &&
+    isNumericExpression(minute) &&
+    minute.value === 0 &&
+    !!hour
+  ) {
+    parts.push({ kind: 'hour', text: describeHourStart(hour) });
 
-    return descriptions;
+    return parts;
   }
 
-  if (isNumericExpression(second) && second.value === 0 && (isNumericExpression(minute) || isWildcardExpression(minute) || isRangeExpression(minute) || isStepExpression(minute))) {
+  if (
+    isNumericExpression(second) &&
+    second.value === 0 &&
+    (isNumericExpression(minute) ||
+      isWildcardExpression(minute) ||
+      isRangeExpression(minute) ||
+      isStepExpression(minute))
+  ) {
     const start = describeMinuteStart(minute);
 
     if (isWildcardExpression(hour)) {
-      descriptions.push({ kind: 'minute', text: isNumericExpression(minute) ? `${start} of every hour` : start });
+      parts.push({
+        kind: 'minute',
+        text: isNumericExpression(minute) ? `${start} of every hour` : start,
+      });
 
-      return descriptions;
+      return parts;
     }
 
-    descriptions.push({ kind: 'minute', text: start });
-    descriptions.push({ kind: 'hour', text: describeTimePart('hour', hour) });
+    parts.push({ kind: 'minute', text: start });
+    parts.push({ kind: 'hour', text: describeTimePart('hour', hour) });
 
-    return descriptions;
+    return parts;
   }
 
   const secondDescription = describeTimePart('second', second);
   const isNumericMultiSecond = isMultiExpression(second) && second.value.every(isNumericExpression);
 
-  descriptions.push({ kind: 'second', text: isNumericMultiSecond ? `at ${secondDescription}` : secondDescription });
+  parts.push({
+    kind: 'second',
+    text: isNumericMultiSecond ? `at ${secondDescription}` : secondDescription,
+  });
 
-  const secondRepeatsEveryMinute = isWildcardExpression(second) || (isStepExpression(second) && isWildcardExpression(second.value));
+  const secondRepeatsEveryMinute =
+    isWildcardExpression(second) ||
+    (isStepExpression(second) && isWildcardExpression(second.value));
 
   if (!isWildcardExpression(minute) || !secondRepeatsEveryMinute) {
-    descriptions.push({ kind: 'minute', text: describeTimePart('minute', minute) });
+    parts.push({ kind: 'minute', text: describeTimePart('minute', minute) });
   }
 
   // An explicit hour must always be described
   if (!isWildcardExpression(hour)) {
-    descriptions.push({ kind: 'hour', text: describeTimePart('hour', hour) });
+    parts.push({ kind: 'hour', text: describeTimePart('hour', hour) });
   }
 
-  return descriptions.filter(part => Boolean(part.text));
+  return parts.filter(part => Boolean(part.text));
+}
+
+function describeDayOfMonth(expr: Expression): string {
+  if (isMultiExpression(expr)) {
+    if (expr.value.every(isNumericExpression)) {
+      const values = expr.value.map(val => `${val.value}${ordinalSuffix(val.value)}`);
+
+      return formatList(values);
+    }
+
+    const parts = expr.value.map(val => describeDayOfMonth(val));
+
+    return formatList(parts);
+  }
+
+  if (isWildcardExpression(expr) && expr.kind === '*') {
+    return 'every day';
+  }
+
+  if (isNumericExpression(expr)) {
+    return `${expr.value}${ordinalSuffix(expr.value)}`;
+  }
+
+  if (isRangeExpression(expr)) {
+    return `${expr.min.value}${ordinalSuffix(expr.min.value)} through ${expr.max.value}${ordinalSuffix(expr.max.value)}`;
+  }
+
+  if (isLastDayExpression(expr)) {
+    return 'last day of the month';
+  }
+
+  if (isLastOffsetExpression(expr)) {
+    return `${expr.value.value} day${expr.value.value !== 1 ? 's' : ''} before the last day of the month`;
+  }
+
+  if (isStepExpression(expr)) {
+    const stepper = `${expr.step.value}${ordinalSuffix(expr.step.value)}`;
+
+    if (isWildcardExpression(expr.value)) {
+      return `every ${stepper} day`;
+    }
+
+    if (isRangeExpression(expr.value)) {
+      return `every ${stepper} day between ${expr.value.min.value}${ordinalSuffix(expr.value.min.value)} and ${expr.value.max.value}${ordinalSuffix(expr.value.max.value)}`;
+    }
+
+    return `every ${stepper} day starting from the ${expr.value.value}${ordinalSuffix(expr.value.value)}`;
+  }
+
+  // shouldn't hit here
+  return '';
+}
+
+function describeDate(expr: Partial<Record<FieldName, Expression>>): DatePart[] {
+  const parts: DatePart[] = [];
+
+  const { dayOfMonth, dayOfWeek, month, year } = expr;
+
+  if (dayOfMonth) {
+    parts.push({ kind: 'dayOfMonth', text: describeDayOfMonth(dayOfMonth) });
+  }
+
+  if (month) {
+
+  }
+
+  return parts;
 }
 
 export function describe(expr: Partial<Record<FieldName, Expression>>) {
-  const time = describeTime(expr.second, expr.minute, expr.hour);
+  const time = describeTime(expr);
+  const date = describeDate(expr);
 
   const output = connectTimeParts(time);
 
