@@ -1,18 +1,18 @@
-import type { Expression, NumericExpression } from '@/types/lexer';
+import type { Expression } from '@/types/lexer';
 import type { FieldName } from '@/types/schedule';
 
 import { isMultiExpression, isNumericExpression, isRangeExpression, isStepExpression, isWildcardExpression } from './expression';
 
-function describeClock(hour: NumericExpression, minute: NumericExpression) {
-  if (hour.value === 0 && minute.value === 0) {
-    return 'at midnight';
+function describeClock(hour: number, minute: number): string {
+  if (hour === 0 && minute === 0) {
+    return 'midnight';
   }
 
-  if (hour.value === 12 && minute.value === 0) {
-    return 'at noon';
+  if (hour === 12 && minute === 0) {
+    return 'noon';
   }
 
-  return `at ${String(hour.value).padStart(2, '0')}:${String(minute.value).padStart(2, '0')}`;
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
 }
 
 function ordinalSuffix(value: number) {
@@ -30,11 +30,29 @@ function ordinalSuffix(value: number) {
   }
 }
 
+function formatList(items: string[]): string {
+  if (items.length <= 1) {
+    return items.join('');
+  }
+
+  if (items.length === 2) {
+    return `${items[0]} and ${items[1]}`;
+  }
+
+  return `${items.slice(0, -1).join(', ')}, and ${items[items.length - 1]}`;
+}
+
 function describeTimePart(unit: string, expr?: Expression): string {
   if (isMultiExpression(expr)) {
+    if (expr.value.every(isNumericExpression)) {
+      const values = expr.value.map(val => String(val.value));
+
+      return `${unit} ${formatList(values)}`;
+    }
+
     const descriptors = expr.value.map(val => describeTimePart(unit, val));
 
-    return descriptors.join(', ');
+    return formatList(descriptors);
   }
 
   if (isWildcardExpression(expr)) {
@@ -102,7 +120,16 @@ function describeTime(second?: Expression, minute?: Expression, hour?: Expressio
 
   // special case: exact clock time
   if (isNumericExpression(minute) && isNumericExpression(hour) && isNumericExpression(second) && second.value === 0) {
-    descriptions.push(describeClock(hour, minute));
+    descriptions.push(`at ${describeClock(hour.value, minute.value)}`);
+    return descriptions;
+  }
+
+  // special case: multiple exact clock times
+  if (isNumericExpression(second) && second.value === 0 && isNumericExpression(minute) && isMultiExpression(hour) && hour.value.every(isNumericExpression)) {
+    const labels = hour.value.map(h => describeClock(h.value, minute.value));
+
+    descriptions.push(`at ${formatList(labels)}`);
+
     return descriptions;
   }
 
@@ -127,7 +154,10 @@ function describeTime(second?: Expression, minute?: Expression, hour?: Expressio
     return descriptions;
   }
 
-  descriptions.push(describeTimePart('second', second));
+  const secondDescription = describeTimePart('second', second);
+  const isNumericMultiSecond = isMultiExpression(second) && second.value.every(isNumericExpression);
+
+  descriptions.push(isNumericMultiSecond ? `at ${secondDescription}` : secondDescription);
 
   const secondRepeatsEveryMinute = isWildcardExpression(second) || (isStepExpression(second) && isWildcardExpression(second.value));
 

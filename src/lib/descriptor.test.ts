@@ -72,6 +72,14 @@ describe('describe -> time only', () => {
     ['0 0 */5', 'At the start of every 5th hour'],
     ['0 0 */2', 'At the start of every 2nd hour'],
     ['0 0 9-17', 'At the start of each hour from 9 through 17'],
+    ['0 30 9-17', 'At the start of minute 30 at hours 9 through 17'],
+    ['0 */15 9-17', 'At the start of every 15th minute at hours 9 through 17'],
+    ['1,2,3 * *', 'At second 1, 2, and 3 at every minute'],
+    ['1,2 * *', 'At second 1 and 2 at every minute'],
+    ['1,2,3,4 * *', 'At second 1, 2, 3, and 4 at every minute'],
+    ['* 1,2,3 *', 'Every second at minute 1, 2, and 3'],
+    ['* * 1,2', 'Every second at hour 1 and 2'],
+    ['0 0 9,12,18', 'At 09:00, noon, and 18:00'],
   ])('should describe \'%s\' as \'%s\'', ([test, expected]) => {
     const expr = getExpression(test);
 
