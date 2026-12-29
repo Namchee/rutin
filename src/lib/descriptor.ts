@@ -3,6 +3,11 @@ import type { FieldName } from '@/types/schedule';
 
 import { isMultiExpression, isNumericExpression, isRangeExpression, isStepExpression, isWildcardExpression } from './expression';
 
+interface TimePart {
+  kind: 'second' | 'minute' | 'hour';
+  text: string;
+}
+
 function describeClock(hour: number, minute: number): string {
   if (hour === 0 && minute === 0) {
     return 'midnight';
@@ -101,26 +106,51 @@ function describeHourStart(hour: Expression): string {
   return `at the start of ${describeTimePart('hour', hour)}`;
 }
 
-function describeTime(second?: Expression, minute?: Expression, hour?: Expression): string[] {
-  const descriptions: string[] = [];
+function connectTimeParts(parts: TimePart[]): string {
+  if (parts.length === 0) {
+    return '';
+  }
+
+  let output = parts[0].text;
+
+  for (let index = 1; index < parts.length; index++) {
+    const previous = parts[index - 1];
+    const current = parts[index];
+
+    let connector = ' of ';
+
+    if (previous.kind === 'second' && previous.text.startsWith('every ')) {
+      connector = ' during ';
+    } else if (previous.kind === 'minute' && current.kind === 'hour' && previous.text === 'every minute') {
+      connector = ' during ';
+    }
+
+    output += `${connector}${current.text}`;
+  }
+
+  return output;
+}
+
+function describeTime(second?: Expression, minute?: Expression, hour?: Expression): TimePart[] {
+  const descriptions: TimePart[] = [];
 
   // special case: 0 * *
   if (isNumericExpression(second) && second.value === 0 && isWildcardExpression(hour) && isWildcardExpression(minute)) {
-    descriptions.push('at the start of every minute');
+    descriptions.push({ kind: 'minute', text: 'at the start of every minute' });
 
     return descriptions;
   }
 
   // special case: 0 0 *
   if (isNumericExpression(second) && second.value === 0 && isWildcardExpression(hour) && isNumericExpression(minute) && minute.value === 0) {
-    descriptions.push('at the start of every hour');
+    descriptions.push({ kind: 'hour', text: 'at the start of every hour' });
 
     return descriptions;
   }
 
   // special case: exact clock time
   if (isNumericExpression(minute) && isNumericExpression(hour) && isNumericExpression(second) && second.value === 0) {
-    descriptions.push(`at ${describeClock(hour.value, minute.value)}`);
+    descriptions.push({ kind: 'hour', text: `at ${describeClock(hour.value, minute.value)}` });
     return descriptions;
   }
 
@@ -128,13 +158,13 @@ function describeTime(second?: Expression, minute?: Expression, hour?: Expressio
   if (isNumericExpression(second) && second.value === 0 && isNumericExpression(minute) && isMultiExpression(hour) && hour.value.every(isNumericExpression)) {
     const labels = hour.value.map(h => describeClock(h.value, minute.value));
 
-    descriptions.push(`at ${formatList(labels)}`);
+    descriptions.push({ kind: 'hour', text: `at ${formatList(labels)}` });
 
     return descriptions;
   }
 
   if (isNumericExpression(second) && second.value === 0 && isNumericExpression(minute) && minute.value === 0 && !!hour) {
-    descriptions.push(describeHourStart(hour));
+    descriptions.push({ kind: 'hour', text: describeHourStart(hour) });
 
     return descriptions;
   }
@@ -143,13 +173,13 @@ function describeTime(second?: Expression, minute?: Expression, hour?: Expressio
     const start = describeMinuteStart(minute);
 
     if (isWildcardExpression(hour)) {
-      descriptions.push(isNumericExpression(minute) ? `${start} of every hour` : start);
+      descriptions.push({ kind: 'minute', text: isNumericExpression(minute) ? `${start} of every hour` : start });
 
       return descriptions;
     }
 
-    descriptions.push(start);
-    descriptions.push(describeTimePart('hour', hour));
+    descriptions.push({ kind: 'minute', text: start });
+    descriptions.push({ kind: 'hour', text: describeTimePart('hour', hour) });
 
     return descriptions;
   }
@@ -157,26 +187,26 @@ function describeTime(second?: Expression, minute?: Expression, hour?: Expressio
   const secondDescription = describeTimePart('second', second);
   const isNumericMultiSecond = isMultiExpression(second) && second.value.every(isNumericExpression);
 
-  descriptions.push(isNumericMultiSecond ? `at ${secondDescription}` : secondDescription);
+  descriptions.push({ kind: 'second', text: isNumericMultiSecond ? `at ${secondDescription}` : secondDescription });
 
   const secondRepeatsEveryMinute = isWildcardExpression(second) || (isStepExpression(second) && isWildcardExpression(second.value));
 
   if (!isWildcardExpression(minute) || !secondRepeatsEveryMinute) {
-    descriptions.push(describeTimePart('minute', minute));
+    descriptions.push({ kind: 'minute', text: describeTimePart('minute', minute) });
   }
 
   // An explicit hour must always be described
   if (!isWildcardExpression(hour)) {
-    descriptions.push(describeTimePart('hour', hour));
+    descriptions.push({ kind: 'hour', text: describeTimePart('hour', hour) });
   }
 
-  return descriptions.filter(Boolean);
+  return descriptions.filter(part => Boolean(part.text));
 }
 
 export function describe(expr: Partial<Record<FieldName, Expression>>) {
   const time = describeTime(expr.second, expr.minute, expr.hour);
 
-  const output = time.join(' at ');
+  const output = connectTimeParts(time);
 
   // capitalize
   return output.slice(0, 1).toUpperCase() + output.slice(1);
