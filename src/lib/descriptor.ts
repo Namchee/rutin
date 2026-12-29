@@ -67,6 +67,22 @@ function describeTimePart(unit: string, expr?: Expression): string {
   return '';
 }
 
+function describeMinuteStart(minute: Expression): string {
+  if (isRangeExpression(minute)) {
+    return `at the start of each minute from ${minute.min.value} through ${minute.max.value}`;
+  }
+
+  return `at the start of ${describeTimePart('minute', minute)}`;
+}
+
+function describeHourStart(hour: Expression): string {
+  if (isRangeExpression(hour)) {
+    return `at the start of each hour from ${hour.min.value} through ${hour.max.value}`;
+  }
+
+  return `at the start of ${describeTimePart('hour', hour)}`;
+}
+
 function describeTime(second?: Expression, minute?: Expression, hour?: Expression): string[] {
   const descriptions: string[] = [];
 
@@ -84,17 +100,30 @@ function describeTime(second?: Expression, minute?: Expression, hour?: Expressio
     return descriptions;
   }
 
-  // special case: 0 <minute> *
-  if (isNumericExpression(second) && second.value === 0 && isWildcardExpression(hour) && isNumericExpression(minute)) {
-    descriptions.push(describeTimePart('minute', minute));
-    descriptions.push(describeTimePart('hour', hour));
+  // special case: exact clock time
+  if (isNumericExpression(minute) && isNumericExpression(hour) && isNumericExpression(second) && second.value === 0) {
+    descriptions.push(describeClock(hour, minute));
+    return descriptions;
+  }
+
+  if (isNumericExpression(second) && second.value === 0 && isNumericExpression(minute) && minute.value === 0 && !!hour) {
+    descriptions.push(describeHourStart(hour));
 
     return descriptions;
   }
 
-  // special case
-  if (isNumericExpression(minute) && isNumericExpression(hour) && isNumericExpression(second) && second.value === 0) {
-    descriptions.push(describeClock(hour, minute));
+  if (isNumericExpression(second) && second.value === 0 && (isNumericExpression(minute) || isWildcardExpression(minute) || isRangeExpression(minute) || isStepExpression(minute))) {
+    const start = describeMinuteStart(minute);
+
+    if (isWildcardExpression(hour)) {
+      descriptions.push(isNumericExpression(minute) ? `${start} of every hour` : start);
+
+      return descriptions;
+    }
+
+    descriptions.push(start);
+    descriptions.push(describeTimePart('hour', hour));
+
     return descriptions;
   }
 

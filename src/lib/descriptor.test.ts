@@ -54,7 +54,7 @@ describe('describe -> time only', () => {
     ['* * 5', 'Every second at hour 5'],
     ['1 * 5', 'Second 1 at every minute at hour 5'],
     ['* * 12', 'Every second at hour 12'],
-    ['0 5 *', 'Minute 5 at every hour'],
+    ['0 5 *', 'At the start of minute 5 of every hour'],
     ['0 0 12', 'At noon'],
     ['0 0 0', 'At midnight'],
     ['3-5 * *', 'Seconds 3 through 5 at every minute'],
@@ -65,12 +65,13 @@ describe('describe -> time only', () => {
     ['* 3 5', 'Every second at minute 3 at hour 5'],
     ['3-5 * 10-12', 'Seconds 3 through 5 at every minute at hours 10 through 12'],
     ['*/5 * *', 'Every 5th second'],
-    ['*/2 * *', 'Every 2nd second'],
-    ['*/3 * *', 'Every 3rd second'],
-    ['*/11 * *', 'Every 11th second'],
-    ['*/12 * *', 'Every 12th second'],
-    ['*/13 * *', 'Every 13th second'],
-    ['*/21 * *', 'Every 21st second'],
+    ['0 */5 *', 'At the start of every 5th minute'],
+    ['0 10-20 *', 'At the start of each minute from 10 through 20'],
+    ['0 * 5', 'At the start of every minute at hour 5'],
+    ['0 */5 5', 'At the start of every 5th minute at hour 5'],
+    ['0 0 */5', 'At the start of every 5th hour'],
+    ['0 0 */2', 'At the start of every 2nd hour'],
+    ['0 0 9-17', 'At the start of each hour from 9 through 17'],
   ])('should describe \'%s\' as \'%s\'', ([test, expected]) => {
     const expr = getExpression(test);
 
