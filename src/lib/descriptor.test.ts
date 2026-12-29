@@ -45,12 +45,56 @@ function getExpression(expr: string): Partial<Record<FieldName, Expression>> {
 }
 
 describe('describe -> time only', () => {
-  it.for([['* * *', 'Every second'], ['0 * *', 'At the start of every minute'], ['0 0 *', 'At the start of every hour'], ['1 * *', 'Second 1 at every minute'], ['* 5 *', 'Every second at minute 5'], ['* * 5', 'Every second at hour 5'], ['1 * 5', 'Second 1 at every minute at hour 5'], ['* * 12', 'Every second at hour 12'], ['0 5 *', 'Minute 5 at every hour'], ['0 0 12', 'At noon'], ['0 0 0', 'At midnight'], ['3-5 * *', 'Seconds 3 through 5 at every minute'], ['* 10-20 *', 'Every second at minutes 10 through 20'], ['* * 9-17', 'Every second at hours 9 through 17']
+  it.for([
+    ['* * *', 'Every second'],
+    ['0 * *', 'At the start of every minute'],
+    ['0 0 *', 'At the start of every hour'],
+    ['1 * *', 'Second 1 at every minute'],
+    ['* 5 *', 'Every second at minute 5'],
+    ['* * 5', 'Every second at hour 5'],
+    ['1 * 5', 'Second 1 at every minute at hour 5'],
+    ['* * 12', 'Every second at hour 12'],
+    ['0 5 *', 'Minute 5 at every hour'],
+    ['0 0 12', 'At noon'],
+    ['0 0 0', 'At midnight'],
+    ['3-5 * *', 'Seconds 3 through 5 at every minute'],
+    ['* 10-20 *', 'Every second at minutes 10 through 20'],
+    ['* * 9-17', 'Every second at hours 9 through 17'],
+    ['3 5 *', 'Second 3 at minute 5'],
+    ['3 * 5', 'Second 3 at every minute at hour 5'],
+    ['* 3 5', 'Every second at minute 3 at hour 5'],
+    ['3-5 * 10-12', 'Seconds 3 through 5 at every minute at hours 10 through 12'],
+    ['*/5 * *', 'Every 5th second'],
+    ['*/2 * *', 'Every 2nd second'],
+    ['*/3 * *', 'Every 3rd second'],
+    ['*/11 * *', 'Every 11th second'],
+    ['*/12 * *', 'Every 12th second'],
+    ['*/13 * *', 'Every 13th second'],
+    ['*/21 * *', 'Every 21st second'],
   ])('should describe \'%s\' as \'%s\'', ([test, expected]) => {
     const expr = getExpression(test);
 
     const result = describeExpression(expr);
 
     expect(result).toBe(expected);
-  })
+  });
 });
+
+describe('describe -> ordinals', () => {
+  it.for([
+    ['*/5 * *', 'Every 5th second'],
+    ['*/2 * *', 'Every 2nd second'],
+    // this is ridiculous, but we need to test 1st
+    ['*/1 * *', 'Every 1st second'],
+    ['*/11 * *', 'Every 11th second'],
+    ['*/12 * *', 'Every 12th second'],
+    ['*/13 * *', 'Every 13th second'],
+    ['*/21 * *', 'Every 21st second'],
+  ])('should describe \'%s\' as \'%s\'', ([test, expected]) => {
+    const expr = getExpression(test);
+
+    const result = describeExpression(expr);
+
+    expect(result).toBe(expected);
+  });
+})

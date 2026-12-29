@@ -3,6 +3,18 @@ import type { FieldName } from '@/types/schedule';
 
 import { isMultiExpression, isNumericExpression, isRangeExpression, isStepExpression, isWildcardExpression } from './expression';
 
+function describeClock(hour: NumericExpression, minute: NumericExpression) {
+  if (hour.value === 0 && minute.value === 0) {
+    return 'at midnight';
+  }
+
+  if (hour.value === 12 && minute.value === 0) {
+    return 'at noon';
+  }
+
+  return `at ${String(hour.value).padStart(2, '0')}:${String(minute.value).padStart(2, '0')}`;
+}
+
 function ordinalSuffix(value: number) {
   const remainder = value % 100;
 
@@ -16,18 +28,6 @@ function ordinalSuffix(value: number) {
     case 3: return 'rd';
     default: return 'th';
   }
-}
-
-function describeClock(hour: NumericExpression, minute: NumericExpression) {
-  if (hour.value === 0 && minute.value === 0) {
-    return 'at midnight';
-  }
-
-  if (hour.value === 12 && minute.value === 0) {
-    return 'at noon';
-  }
-
-  return `at ${String(hour.value).padStart(2, '0')}:${String(minute.value).padStart(2, '0')}`;
 }
 
 function describeTimePart(unit: string, expr?: Expression): string {
@@ -100,8 +100,9 @@ function describeTime(second?: Expression, minute?: Expression, hour?: Expressio
 
   descriptions.push(describeTimePart('second', second));
 
-  // A wildcard minute is already implied by a wildcard second.
-  if (!isWildcardExpression(minute) || !isWildcardExpression(second)) {
+  const secondRepeatsEveryMinute = isWildcardExpression(second) || (isStepExpression(second) && isWildcardExpression(second.value));
+
+  if (!isWildcardExpression(minute) || !secondRepeatsEveryMinute) {
     descriptions.push(describeTimePart('minute', minute));
   }
 
