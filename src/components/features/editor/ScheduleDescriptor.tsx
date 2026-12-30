@@ -1,14 +1,21 @@
 import { cn } from '@/lib/css';
+import type { DescriptorSegment } from '@/lib/descriptor';
 
 import { useEditorContext } from './context';
 
 export function ScheduleDescriptor() {
   const { descriptor, state } = useEditorContext();
 
-  const description = descriptor();
-  const html = typeof description === 'string' ? description : description.map(desc => desc.highlight ? `<span class="font-semibold">${desc.text}</span>` : desc.text).join('');
-
-  console.log(html);
+  const html =
+    typeof descriptor() === 'string'
+      ? descriptor() as string
+      : (descriptor() as DescriptorSegment[])
+        .map(desc =>
+          desc.highlight
+            ? `<span class="font-medium text-content-primary">${desc.text}</span>`
+            : desc.text,
+        )
+        .join('');
 
   return (
     <div class="flex items-start gap-2 border-separator border-t p-4 text-sm">
@@ -22,9 +29,7 @@ export function ScheduleDescriptor() {
             'text-content-secondary': state() === 'valid',
             'text-content-tertiary': state() !== 'valid',
           })}
-          innerHTML={html}>
-          {html}
-        </p>
+          innerHTML={html}></p>
       </div>
     </div>
   );
