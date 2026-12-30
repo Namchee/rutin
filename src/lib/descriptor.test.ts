@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Expression } from '@/types/lexer';
 import type { FieldName } from '@/types/schedule';
 
-import { describe as describeExpression } from './descriptor';
+import { describe as describeExpression, describeSegments } from './descriptor';
 import { parseExpression } from './expression';
 
 // quartz tokenizer, generic but complete
@@ -172,5 +172,20 @@ describe('describe -> date', () => {
     const result = describeExpression(expr);
 
     expect(result).toBe(expected);
+  });
+});
+
+describe('describeSegments', () => {
+  it.for([
+    ['0 0 0 1W,15W * ?', ['midnight', '1st', '15th']],
+    ['*/5 * * 15 1 *', ['5th', '15th', 'January']],
+    ['0 0 12 * 1 MON-FRI', ['noon', 'Monday', 'Friday', 'January']],
+    ['* * * * * *', []],
+  ])('highlights constraints for \'%s\'', ([test, expected]) => {
+    const expr = getExpression(test as string);
+    const segments = describeSegments(expr);
+
+    expect(segments.map(segment => segment.text).join('')).toBe(describeExpression(expr));
+    expect(segments.filter(segment => segment.highlight).map(segment => segment.text)).toEqual(expected);
   });
 });

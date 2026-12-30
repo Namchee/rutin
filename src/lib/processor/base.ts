@@ -1,7 +1,7 @@
 import { Temporal } from 'temporal-polyfill/full';
 import type { Expression, FieldNode } from '@/types/lexer';
 import type { FieldName, NormalizedSchedule, ScheduleFormat, TokenMap } from '@/types/schedule';
-import { describe as describeExpression } from '../descriptor';
+import { describeSegments } from '../descriptor';
 import {
   expandValues,
   isMultiExpression,
@@ -17,6 +17,10 @@ import {
   validateExpression,
   type WildcardKind,
 } from './validator';
+
+interface ParsedNormalizedSchedule extends NormalizedSchedule {
+  expressions: Partial<Record<FieldName, Expression>>;
+}
 
 interface Field {
   allow?: ReadonlySet<FieldNode['type']>;
@@ -768,7 +772,17 @@ export function isNormal(expr: string, normalize: (expr: string) => NormalizedSc
   return normalize(expr).value === expr;
 }
 
-function describeTokens(tokens: TokenMap, isDoWZeroBased: boolean): string {
+/**
+ * Parse normalized tokens once for the descriptor.
+ *
+ * @param {TokenMap} tokens Normalized token field to value mapping
+ * @param {boolean} isDoWZeroBased Whether day-of-week uses zero-based indexing
+ * @returns {Partial<Record<FieldName, Expression>>} Parsed field expressions
+ */
+function parseTokenExpressions(
+  tokens: TokenMap,
+  isDoWZeroBased: boolean,
+): Partial<Record<FieldName, Expression>> {
   const expressions: Partial<Record<FieldName, Expression>> = {};
 
   for (const [name, token] of Object.entries(tokens)) {
@@ -778,9 +792,7 @@ function describeTokens(tokens: TokenMap, isDoWZeroBased: boolean): string {
 
     const field = name as FieldName;
     const value =
-      field === 'dayOfWeek' && isDoWZeroBased
-        ? toOneBasedDayOfWeek(token.value)
-        : token.value;
+      field === 'dayOfWeek' && isDoWZeroBased ? toOneBasedDayOfWeek(token.value) : token.value;
     const node = parseExpression(value);
 
     if (node) {
@@ -788,7 +800,7 @@ function describeTokens(tokens: TokenMap, isDoWZeroBased: boolean): string {
     }
   }
 
-  return describeExpression(expressions);
+  return expressions;
 }
 
 /**
@@ -804,7 +816,8 @@ function describeTokens(tokens: TokenMap, isDoWZeroBased: boolean): string {
  * @param {(expr: string) => TokenMap} tokenizer Tokenizer of the parser
  * @param {Partial<Record<FieldName, Field>>} fields Dialect definition of every field
  * @param {FieldName[]} fieldOrder Canonical field order
- * @returns {NormalizedSchedule} Normalized expression
+ * @param {boolean} isDoWZeroBased Whether day-of-week uses zero-based indexing
+ * @returns {ParsedNormalizedSchedule} Normalized expression with parsed expressions
  */
 function normalizeExpression(
   expr: string,
@@ -812,10 +825,14 @@ function normalizeExpression(
   tokenizer: (expr: string) => TokenMap,
   fields: Partial<Record<FieldName, Field>>,
   fieldOrder: FieldName[],
-): NormalizedSchedule {
+  isDoWZeroBased = false,
+): ParsedNormalizedSchedule {
   if (macros && expr.trim() in macros) {
+    const tokens = tokenizer(macros[expr.trim()]);
+
     return {
-      tokens: tokenizer(macros[expr.trim()]),
+      expressions: parseTokenExpressions(tokens, isDoWZeroBased),
+      tokens,
       value: macros[expr.trim()],
     };
   }
@@ -840,6 +857,7 @@ function normalizeExpression(
   }
 
   return {
+    expressions: parseTokenExpressions(normalizedTokens, isDoWZeroBased),
     tokens: normalizedTokens,
     value: collapsed.filter(Boolean).join(' '),
   };
@@ -1000,7 +1018,7 @@ export function createScheduleParser({
      * @returns {NormalizedSchedule} Normalized expression
      */
     normalize(expr: string): NormalizedSchedule {
-      return normalizeExpression(expr, macros, tokenizer, fields, fieldOrder);
+      return normalizeExpression(expr, macros, tokenizer, fields, fieldOrder, isDoWZeroBased);
     },
 
     process(expr: string): ReturnType<ScheduleParser['process']> {
@@ -1010,10 +1028,10 @@ export function createScheduleParser({
       if (trimmedExpr.startsWith('@') && macros) {
         // it's complete
         if (trimmedExpr in macros) {
-          const normalized = normalizeExpression(expr, macros, tokenizer, fields, fieldOrder);
+          const normalized = normalizeExpression(expr, macros, tokenizer, fields, fieldOrder, isDoWZeroBased);
 
           return {
-            descriptor: describeTokens(normalized.tokens, isDoWZeroBased),
+            descriptor: describeSegments(normalized.expressions),
             generator: iterateSchedule(
               macros[trimmedExpr],
               Temporal.Now.plainDateTimeISO(),
@@ -1080,7 +1098,7 @@ export function createScheduleParser({
         return {
           error,
           normal:
-            normalizeExpression(trimmedExpr, macros, tokenizer, fields, fieldOrder).value ===
+            normalizeExpression(trimmedExpr, macros, tokenizer, fields, fieldOrder, isDoWZeroBased).value ===
             trimmedExpr,
           status: 'invalid',
           tokens,
@@ -1094,7 +1112,7 @@ export function createScheduleParser({
         return {
           error: [],
           normal:
-            normalizeExpression(trimmedExpr, macros, tokenizer, fields, fieldOrder).value ===
+            normalizeExpression(trimmedExpr, macros, tokenizer, fields, fieldOrder, isDoWZeroBased).value ===
             trimmedExpr,
           status: 'incomplete',
           tokens,
@@ -1107,7 +1125,7 @@ export function createScheduleParser({
         return {
           error: [],
           normal:
-            normalizeExpression(trimmedExpr, macros, tokenizer, fields, fieldOrder).value ===
+            normalizeExpression(trimmedExpr, macros, tokenizer, fields, fieldOrder, isDoWZeroBased).value ===
             trimmedExpr,
           status: 'invalid',
           tokens,
@@ -1116,12 +1134,12 @@ export function createScheduleParser({
 
       // Normalize once: both the `normal` flag and the descriptor need it, and
       // it is the most expensive step after `cronstrue`.
-      const normalized = normalizeExpression(trimmedExpr, macros, tokenizer, fields, fieldOrder);
+      const normalized = normalizeExpression(trimmedExpr, macros, tokenizer, fields, fieldOrder, isDoWZeroBased);
       const normal = normalized.value === trimmedExpr;
 
       try {
         return {
-          descriptor: describeTokens(normalized.tokens, isDoWZeroBased),
+          descriptor: describeSegments(normalized.expressions),
           generator: iterateSchedule(
             trimmedExpr,
             Temporal.Now.plainDateTimeISO(),
