@@ -581,7 +581,10 @@ function describeDate(expr: Partial<Record<FieldName, Expression>>): DatePart[] 
 
 export function describe(expr: Partial<Record<FieldName, Expression>>) {
   const time = connectTimeParts(describeTime(expr));
-  const date = connectDateParts(describeDate(expr));
+
+  const isContinuous = /^(every |at the start of (every|each) )/i.test(time);
+  const dateParts = describeDate(expr);
+  const date = connectDateParts(isContinuous ? dateParts.filter(part => part.text !== 'every day') : dateParts);
 
   const output = [time, date].filter(Boolean).join(' ');
 
