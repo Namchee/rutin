@@ -3,7 +3,9 @@ import type { FieldName } from '@/types/schedule';
 
 import {
   isAliasExpression,
+  isDOWExpression,
   isLastDayExpression,
+  isLastDOWExpression,
   isLastOffsetExpression,
   isMultiExpression,
   isNumericExpression,
@@ -23,6 +25,7 @@ interface DatePart {
 }
 
 const MONTH_MAP = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const DOW_MAP = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 function describeClock(hour: number, minute: number): string {
   if (hour === 0 && minute === 0) {
@@ -297,7 +300,7 @@ function describeDayOfMonth(expr: Expression): string {
     return `${expr.min.value}${ordinalSuffix(expr.min.value)} through ${expr.max.value}${ordinalSuffix(expr.max.value)}`;
   }
 
-  if (isLastDayExpression(expr)) {
+  if (isLastDayExpression(expr) && expr.kind === 'day') {
     return 'last day of the month';
   }
 
@@ -366,11 +369,102 @@ function describeMonth(expr: Expression): string {
   return '';
 }
 
+// assume that 1 = Sunday, 7 = Saturday
 function describeDayOfWeek(expr: Expression): string {
+  if (isMultiExpression(expr)) {
+    if (expr.value.every(isNumericExpression)) {
+      const values = expr.value.map(val => DOW_MAP[val.value - 1]);
+
+      return formatList(values);
+    }
+
+    const parts = expr.value.map(val => describeDayOfWeek(val));
+
+    return formatList(parts);
+  }
+
+  if (isWildcardExpression(expr) && expr.kind === '*') {
+    return 'every day';
+  }
+
+  if (isNumericExpression(expr) || isAliasExpression(expr)) {
+    return DOW_MAP[expr.value - 1];
+  }
+
+  if (isLastDOWExpression(expr)) {
+    return `last ${DOW_MAP[expr.dow.value - 1]} of the month`;
+  }
+
+  if (isLastDayExpression(expr)) {
+    return 'Saturday';
+  }
+
+  if (isDOWExpression(expr)) {
+    return `${expr.nth.value}${ordinalSuffix(expr.nth.value)} ${DOW_MAP[expr.dow.value - 1]}`;
+  }
+
+  if (isRangeExpression(expr)) {
+    return `${DOW_MAP[expr.min.value - 1]} through ${DOW_MAP[expr.max.value - 1]}`;
+  }
+
+  if (isStepExpression(expr)) {
+    const stepper = `${expr.step.value}${ordinalSuffix(expr.step.value)}`;
+
+    if (isWildcardExpression(expr.value)) {
+      return `every ${stepper} day of the week`;
+    }
+
+    if (isRangeExpression(expr.value)) {
+      return `every ${stepper} day of the week between ${DOW_MAP[expr.value.min.value - 1]} and ${DOW_MAP[expr.value.max.value - 1]}`;
+    }
+
+    return `every ${stepper} day of the week starting from ${DOW_MAP[expr.value.value - 1]}`;
+  }
+
+  // shouldn't hit here
   return '';
 }
 
 function describeYear(expr: Expression): string {
+  if (isMultiExpression(expr)) {
+    if (expr.value.every(isNumericExpression)) {
+      const values = expr.value.map(val => String(val.value));
+
+      return formatList(values);
+    }
+
+    const parts = expr.value.map(val => describeYear(val));
+
+    return formatList(parts);
+  }
+
+  if (isWildcardExpression(expr) && expr.kind === '*') {
+    return 'every year';
+  }
+
+  if (isNumericExpression(expr)) {
+    return String(expr.value);
+  }
+
+  if (isRangeExpression(expr)) {
+    return `${expr.min.value} through ${expr.max.value}`;
+  }
+
+  if (isStepExpression(expr)) {
+    const stepper = `${expr.step.value}${ordinalSuffix(expr.step.value)}`;
+
+    if (isWildcardExpression(expr.value)) {
+      return `every ${stepper} year`;
+    }
+
+    if (isRangeExpression(expr.value)) {
+      return `every ${stepper} year between ${expr.value.min.value} and ${expr.value.max.value}`;
+    }
+
+    return `every ${stepper} year starting from ${expr.value.value}`;
+  }
+
+  // shouldn't hit here
   return '';
 }
 
@@ -384,7 +478,15 @@ function describeDate(expr: Partial<Record<FieldName, Expression>>): DatePart[] 
   }
 
   if (month) {
+    parts.push({ kind: 'month', text: describeMonth(month) });
+  }
 
+  if (dayOfWeek) {
+    parts.push({ kind: 'dayOfWeek', text: describeDayOfWeek(dayOfWeek) });
+  }
+
+  if (year) {
+    parts.push({ kind: 'year', text: describeYear(year) });
   }
 
   return parts;
