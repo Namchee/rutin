@@ -1,7 +1,7 @@
-import { toString as describeSchedule } from 'cronstrue';
 import { Temporal } from 'temporal-polyfill/full';
-import type { FieldNode } from '@/types/lexer';
+import type { Expression, FieldNode } from '@/types/lexer';
 import type { FieldName, NormalizedSchedule, ScheduleFormat, TokenMap } from '@/types/schedule';
+import { describe as describeExpression } from '../descriptor';
 import {
   expandValues,
   isMultiExpression,
@@ -262,41 +262,8 @@ function aliasPattern(aliases: Record<string, number>): RegExp {
   return pattern;
 }
 
-const DESCRIBE_CACHE_LIMIT = 256;
-const describeCache = new Map<string, string>();
-
 const RANGE_CACHE_LIMIT = 1024;
 const rangeCache = new Map<string, number[]>();
-
-/**
- * Describe an expression, reusing previous results.
- *
- * @param {string} value Normalized expression
- * @param {boolean} isZeroBased Whether day of week starts at 0
- * @returns {string} Human readable description
- */
-function describe(value: string, isZeroBased: boolean): string {
-  const key = `${isZeroBased ? 1 : 0}:${value}`;
-  const cached = describeCache.get(key);
-
-  if (cached !== undefined) {
-    return cached;
-  }
-
-  const descriptor = describeSchedule(value, { dayOfWeekStartIndexZero: isZeroBased });
-
-  if (describeCache.size >= DESCRIBE_CACHE_LIMIT) {
-    const oldest = describeCache.keys().next().value;
-
-    if (oldest !== undefined) {
-      describeCache.delete(oldest);
-    }
-  }
-
-  describeCache.set(key, descriptor);
-
-  return descriptor;
-}
 
 /**
  * Get possible numerical range from a schedule token.
@@ -801,6 +768,29 @@ export function isNormal(expr: string, normalize: (expr: string) => NormalizedSc
   return normalize(expr).value === expr;
 }
 
+function describeTokens(tokens: TokenMap, isDoWZeroBased: boolean): string {
+  const expressions: Partial<Record<FieldName, Expression>> = {};
+
+  for (const [name, token] of Object.entries(tokens)) {
+    if (!token) {
+      continue;
+    }
+
+    const field = name as FieldName;
+    const value =
+      field === 'dayOfWeek' && isDoWZeroBased
+        ? toOneBasedDayOfWeek(token.value)
+        : token.value;
+    const node = parseExpression(value);
+
+    if (node) {
+      expressions[field] = node;
+    }
+  }
+
+  return describeExpression(expressions);
+}
+
 /**
  * Perform a normalization on the current expression.
  *
@@ -1023,7 +1013,7 @@ export function createScheduleParser({
           const normalized = normalizeExpression(expr, macros, tokenizer, fields, fieldOrder);
 
           return {
-            descriptor: describe(normalized.value, isDoWZeroBased),
+            descriptor: describeTokens(normalized.tokens, isDoWZeroBased),
             generator: iterateSchedule(
               macros[trimmedExpr],
               Temporal.Now.plainDateTimeISO(),
@@ -1131,7 +1121,7 @@ export function createScheduleParser({
 
       try {
         return {
-          descriptor: describe(normalized.value, isDoWZeroBased),
+          descriptor: describeTokens(normalized.tokens, isDoWZeroBased),
           generator: iterateSchedule(
             trimmedExpr,
             Temporal.Now.plainDateTimeISO(),

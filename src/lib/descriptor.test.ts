@@ -146,7 +146,6 @@ describe('describe -> date', () => {
     ['0 0 12 1 1 ? 2020-2030/5', 'At noon on the 1st of January every 5th year between 2020 and 2030'],
     ['0 0 12 1 1 ? 2025/2', 'At noon on the 1st of January every 2nd year starting from 2025'],
     ['0 0 12 * * ? 2025', 'At noon every day in 2025'],
-    // wildcard `*` instead of `?` for unconstrained day fields
     ['0 0 0 15 1 *', 'At midnight on the 15th of January'],
     ['0 0 0 * 1 MON', 'At midnight on Monday in January'],
     ['0 0 0 * * *', 'At midnight every day'],
@@ -160,7 +159,6 @@ describe('describe -> date', () => {
     ['0 0 12 * * MON', 'At noon on Monday every month'],
     ['0 0 12 * 1 SUN 2025', 'At noon on Sunday in January in 2025'],
     ['0 0 12 * * * 2025', 'At noon every day in 2025'],
-    // non-noon times to ensure time/date composition
     ['*/5 * * 15 1 *', 'Every 5th second on the 15th of January'],
     ['0 * * 15 1 *', 'At the start of every minute on the 15th of January'],
   ])('should describe \'%s\' as \'%s\'', ([test, expected]) => {
