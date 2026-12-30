@@ -107,3 +107,20 @@ describe('describe -> ordinals', () => {
     expect(result).toBe(expected);
   });
 })
+
+describe('describe -> date', () => {
+  it.for([
+    ['0 0 12 15 1 ?', 'At noon on the 15th of January'],
+    ['0 0 12 1 1 ? 2025', 'At noon on the 1st of January in 2025'],
+    ['0 0 12 15 * ?', 'At noon on the 15th of every month'],
+    ['0 0 12 1,15 1,6 ?', 'At noon on the 1st and 15th of January and June'],
+    ['0 0 12 ? 1 MON', 'At noon on Monday in January'],
+    ['0 0 12 * 1 ?', 'At noon every day of January'],
+  ])('should describe \'%s\' as \'%s\'', ([test, expected]) => {
+    const expr = getExpression(test);
+
+    const result = describeExpression(expr);
+
+    expect(result).toBe(expected);
+  });
+});

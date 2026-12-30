@@ -158,6 +158,61 @@ function connectTimeParts(parts: TimePart[]): string {
   return output;
 }
 
+function prefixDatePart(part: DatePart): string {
+  const { kind, text } = part;
+
+  if (text.startsWith('every ') || /^\d+ days? before/.test(text)) {
+    return text;
+  }
+
+  switch (kind) {
+    case 'dayOfMonth':
+      return `on the ${text}`;
+
+    case 'dayOfWeek':
+      if (text.startsWith('last ')) {
+        return `on the ${text}`;
+      }
+
+      return /^\d/.test(text) ? `on the ${text}` : `on ${text}`;
+
+    case 'month':
+    case 'year':
+      return `in ${text}`;
+  }
+}
+
+function connectDateParts(parts: DatePart[]): string {
+  if (parts.length === 0) {
+    return '';
+  }
+
+  let output = prefixDatePart(parts[0]);
+
+  for (let index = 1; index < parts.length; index++) {
+    const previous = parts[index - 1];
+    const current = parts[index];
+
+    let connector = ' in ';
+    let text = current.text;
+
+    if (current.kind === 'month') {
+      const isRepeating = current.text.startsWith('every ');
+
+      connector = previous.kind === 'dayOfMonth' ? ' of ' : isRepeating ? ' ' : ' in ';
+    } else if (current.kind === 'year') {
+      connector = current.text.startsWith('every ') ? ' ' : ' in ';
+    } else if (current.kind === 'dayOfMonth' || current.kind === 'dayOfWeek') {
+      connector = ' or ';
+      text = prefixDatePart(current);
+    }
+
+    output += `${connector}${text}`;
+  }
+
+  return output;
+}
+
 function describeTime(expr: Partial<Record<FieldName, Expression>>): TimePart[] {
   const parts: TimePart[] = [];
 
@@ -472,31 +527,50 @@ function describeDate(expr: Partial<Record<FieldName, Expression>>): DatePart[] 
   const parts: DatePart[] = [];
 
   const { dayOfMonth, dayOfWeek, month, year } = expr;
+  let dayOfMonthText = dayOfMonth ? describeDayOfMonth(dayOfMonth) : '';
+  let dayOfWeekText = dayOfWeek ? describeDayOfWeek(dayOfWeek) : '';
 
-  if (dayOfMonth) {
-    parts.push({ kind: 'dayOfMonth', text: describeDayOfMonth(dayOfMonth) });
+  // If one day field is an unrestricted wildcard, the constrained one wins.
+  if (dayOfMonthText && dayOfWeekText) {
+    if (dayOfMonthText === 'every day') {
+      dayOfMonthText = '';
+    } else if (dayOfWeekText === 'every day') {
+      dayOfWeekText = '';
+    }
+  }
+
+  if (dayOfMonthText) {
+    parts.push({ kind: 'dayOfMonth', text: dayOfMonthText });
+  }
+
+  if (dayOfWeekText) {
+    parts.push({ kind: 'dayOfWeek', text: dayOfWeekText });
   }
 
   if (month) {
-    parts.push({ kind: 'month', text: describeMonth(month) });
-  }
+    const text = describeMonth(month);
 
-  if (dayOfWeek) {
-    parts.push({ kind: 'dayOfWeek', text: describeDayOfWeek(dayOfWeek) });
+    if (text) {
+      parts.push({ kind: 'month', text });
+    }
   }
 
   if (year) {
-    parts.push({ kind: 'year', text: describeYear(year) });
+    const text = describeYear(year);
+
+    if (text) {
+      parts.push({ kind: 'year', text });
+    }
   }
 
   return parts;
 }
 
 export function describe(expr: Partial<Record<FieldName, Expression>>) {
-  const time = describeTime(expr);
-  const date = describeDate(expr);
+  const time = connectTimeParts(describeTime(expr));
+  const date = connectDateParts(describeDate(expr));
 
-  const output = connectTimeParts(time);
+  const output = [time, date].filter(Boolean).join(' ');
 
   // capitalize
   return output.slice(0, 1).toUpperCase() + output.slice(1);
