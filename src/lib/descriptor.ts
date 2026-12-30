@@ -197,6 +197,17 @@ function connectDateParts(parts: DatePart[]): string {
     let text = current.text;
 
     if (current.kind === 'month') {
+      if (
+        (previous.kind === 'dayOfMonth' || previous.kind === 'dayOfWeek') &&
+        previous.text.endsWith('of the month')
+      ) {
+        const suffix = 'of the month';
+
+        output = `${output.slice(0, -suffix.length)}of ${current.text}`;
+
+        continue;
+      }
+
       const isRepeating = current.text.startsWith('every ');
 
       connector = previous.kind === 'dayOfMonth' ? ' of ' : isRepeating ? ' ' : ' in ';
@@ -547,10 +558,12 @@ function describeDate(expr: Partial<Record<FieldName, Expression>>): DatePart[] 
     parts.push({ kind: 'dayOfWeek', text: dayOfWeekText });
   }
 
+  const isEveryDay = dayOfMonthText === 'every day' || dayOfWeekText === 'every day';
+
   if (month) {
     const text = describeMonth(month);
 
-    if (text) {
+    if (text && !(isEveryDay && text === 'every month')) {
       parts.push({ kind: 'month', text });
     }
   }
@@ -558,7 +571,7 @@ function describeDate(expr: Partial<Record<FieldName, Expression>>): DatePart[] 
   if (year) {
     const text = describeYear(year);
 
-    if (text) {
+    if (text && !(isEveryDay && text === 'every year')) {
       parts.push({ kind: 'year', text });
     }
   }
