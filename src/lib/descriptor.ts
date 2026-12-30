@@ -8,6 +8,7 @@ import {
   isLastDOWExpression,
   isLastOffsetExpression,
   isMultiExpression,
+  isNearestWeekdayExpression,
   isNumericExpression,
   isRangeExpression,
   isStepExpression,
@@ -59,15 +60,17 @@ function ordinalSuffix(value: number) {
 }
 
 function formatList(items: string[]): string {
-  if (items.length <= 1) {
-    return items.join('');
+  const visible = items.filter(Boolean);
+
+  if (visible.length <= 1) {
+    return visible.join('');
   }
 
-  if (items.length === 2) {
-    return `${items[0]} and ${items[1]}`;
+  if (visible.length === 2) {
+    return `${visible[0]} and ${visible[1]}`;
   }
 
-  return `${items.slice(0, -1).join(', ')}, and ${items[items.length - 1]}`;
+  return `${visible.slice(0, -1).join(', ')}, and ${visible[visible.length - 1]}`;
 }
 
 function describeTimePart(unit: string, expr?: Expression): string {
@@ -349,6 +352,12 @@ function describeDayOfMonth(expr: Expression): string {
       return formatList(values);
     }
 
+    if (expr.value.every(isNearestWeekdayExpression)) {
+      const values = expr.value.map(val => `${val.value.value}${ordinalSuffix(val.value.value)}`);
+
+      return `nearest weekday to the ${formatList(values)}`;
+    }
+
     const parts = expr.value.map(val => describeDayOfMonth(val));
 
     return formatList(parts);
@@ -366,8 +375,12 @@ function describeDayOfMonth(expr: Expression): string {
     return `${expr.min.value}${ordinalSuffix(expr.min.value)} through ${expr.max.value}${ordinalSuffix(expr.max.value)}`;
   }
 
-  if (isLastDayExpression(expr) && expr.kind === 'day') {
-    return 'last day of the month';
+  if (isNearestWeekdayExpression(expr)) {
+    return `nearest weekday to the ${expr.value.value}${ordinalSuffix(expr.value.value)}`;
+  }
+
+  if (isLastDayExpression(expr)) {
+    return expr.kind === 'weekday' ? 'last weekday of the month' : 'last day of the month';
   }
 
   if (isLastOffsetExpression(expr)) {
