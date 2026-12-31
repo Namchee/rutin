@@ -94,6 +94,18 @@ describe('unix: process status', () => {
     }
   });
 
+  it.for([
+    ['@annually', 'At midnight on the 1st of January'],
+    ['0 12 * * *', 'At noon every day'],
+    ['30 9 * * *', 'At 09:30 every day'],
+  ])('describes 5-field \'%s\' as \'%s\'', ([expr, expected]) => {
+    const result = UNIXParser.process(expr);
+    expect(result.status).toBe('valid');
+    if (result.status === 'valid') {
+      expect(result.descriptor.map(segment => segment.text).join('')).toBe(expected);
+    }
+  });
+
   it('marks non-canonical but valid expressions as not normal', () => {
     expect(statusOf('0 0 * * SUN')).toMatchObject({ normal: false, status: 'valid' });
     expect(statusOf('0 0 1,2,3 * *')).toMatchObject({ normal: false, status: 'valid' });

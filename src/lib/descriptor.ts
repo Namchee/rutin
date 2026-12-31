@@ -338,6 +338,7 @@ function describeTime(expr: Partial<Record<FieldName, Expression>>): TimePart[] 
   const parts: TimePart[] = [];
 
   const { second, minute, hour } = expr;
+  const isZeroSecond = second === undefined || (isNumericExpression(second) && second.value === 0);
 
   // special case: 0 * *
   if (
@@ -365,12 +366,7 @@ function describeTime(expr: Partial<Record<FieldName, Expression>>): TimePart[] 
   }
 
   // special case: exact clock time
-  if (
-    isNumericExpression(minute) &&
-    isNumericExpression(hour) &&
-    isNumericExpression(second) &&
-    second.value === 0
-  ) {
+  if (isNumericExpression(minute) && isNumericExpression(hour) && isZeroSecond) {
     parts.push({
       kind: 'hour',
       text: concat(plain('at '), highlight(describeClock(hour.value, minute.value))),
@@ -381,8 +377,7 @@ function describeTime(expr: Partial<Record<FieldName, Expression>>): TimePart[] 
 
   // special case: multiple exact clock times
   if (
-    isNumericExpression(second) &&
-    second.value === 0 &&
+    isZeroSecond &&
     isNumericExpression(minute) &&
     isMultiExpression(hour) &&
     hour.value.every(isNumericExpression)

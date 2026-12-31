@@ -166,6 +166,7 @@ describe('describe -> date', () => {
     ['0 * * 15 1 *', 'At the start of every minute on the 15th of January'],
     ['* * * * * *', 'Every second'],
     ['0 * * * * *', 'At the start of every minute'],
+    ['0 0 0 1 1 *', 'At midnight on the 1st of January'],
   ])('should describe \'%s\' as \'%s\'', ([test, expected]) => {
     const expr = getExpression(test);
 
