@@ -6,9 +6,9 @@ import { useEditorContext } from './context';
 export function ScheduleDescriptor() {
   const { descriptor, state } = useEditorContext();
 
-  const html =
+  const html = () =>
     typeof descriptor() === 'string'
-      ? descriptor() as string
+      ? (descriptor() as string)
       : (descriptor() as DescriptorSegment[])
         .map(desc =>
           desc.highlight
@@ -29,7 +29,7 @@ export function ScheduleDescriptor() {
             'text-content-secondary': state() === 'valid',
             'text-content-tertiary': state() !== 'valid',
           })}
-          innerHTML={html}></p>
+          innerHTML={html()}></p>
       </div>
     </div>
   );
