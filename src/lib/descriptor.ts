@@ -354,8 +354,7 @@ function describeTime(expr: Partial<Record<FieldName, Expression>>): TimePart[] 
 
   // special case: 0 0 *
   if (
-    isNumericExpression(second) &&
-    second.value === 0 &&
+    isZeroSecond &&
     isWildcardExpression(hour) &&
     isNumericExpression(minute) &&
     minute.value === 0
@@ -390,8 +389,7 @@ function describeTime(expr: Partial<Record<FieldName, Expression>>): TimePart[] 
   }
 
   if (
-    isNumericExpression(second) &&
-    second.value === 0 &&
+    isZeroSecond &&
     isNumericExpression(minute) &&
     minute.value === 0 &&
     !!hour
@@ -401,13 +399,14 @@ function describeTime(expr: Partial<Record<FieldName, Expression>>): TimePart[] 
     return parts;
   }
 
+  const hasExplicitZeroSecond = isNumericExpression(second) && second.value === 0;
+
   if (
-    isNumericExpression(second) &&
-    second.value === 0 &&
+    isZeroSecond &&
     (isNumericExpression(minute) ||
-      isWildcardExpression(minute) ||
       isRangeExpression(minute) ||
-      isStepExpression(minute))
+      isStepExpression(minute) ||
+      (hasExplicitZeroSecond && isWildcardExpression(minute)))
   ) {
     const start = describeMinuteStart(minute);
 
@@ -780,7 +779,9 @@ export function describeSegments(expr: Partial<Record<FieldName, Expression>>): 
   const time = connectTimeParts(describeTime(expr));
   const timeText = textOf(time);
 
-  const isContinuous = /^(every |at the start of (every|each) )/i.test(timeText);
+  const isContinuous =
+    /^every /i.test(timeText) ||
+    (timeText.toLowerCase().startsWith('at the start of ') && /\b(every|each)\b/i.test(timeText));
   const dateParts = describeDate(expr);
   const visibleDateParts = isContinuous
     ? dateParts.filter(part => textOf(part.text) !== 'every day')

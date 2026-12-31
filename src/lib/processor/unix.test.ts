@@ -98,6 +98,10 @@ describe('unix: process status', () => {
     ['@annually', 'At midnight on the 1st of January'],
     ['0 12 * * *', 'At noon every day'],
     ['30 9 * * *', 'At 09:30 every day'],
+    ['0 * * * *', 'At the start of every hour'],
+    ['5 * * * *', 'At the start of minute 5 of every hour'],
+    ['*/5 * * * *', 'At the start of every 5th minute'],
+    ['* * * * *', 'Every minute'],
   ])('describes 5-field \'%s\' as \'%s\'', ([expr, expected]) => {
     const result = UNIXParser.process(expr);
     expect(result.status).toBe('valid');
