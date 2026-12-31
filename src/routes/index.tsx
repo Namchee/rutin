@@ -21,7 +21,7 @@ export default function Home() {
             </p>
           </div>
 
-          <div class="grid grid-cols-1 gap-4 lg:grid-cols-[8fr_4fr]">
+          <div class="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,8fr)_minmax(0,4fr)]">
             <div class="flex flex-col gap-4">
               <ScheduleEditor />
 
