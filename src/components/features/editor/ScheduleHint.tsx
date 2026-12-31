@@ -1,8 +1,7 @@
 import { Button } from '@/components/ui/Button';
-import { cn } from '@/lib/css';
-
-import { useEditorContext } from './context';
 import { Hints } from '@/const/schedule';
+import { cn } from '@/lib/css';
+import { useEditorContext } from './context';
 
 export function ScheduleHint() {
   const { format, currentToken, tokens, errors, onHintSelect, value, state } = useEditorContext();
@@ -14,11 +13,17 @@ export function ScheduleHint() {
         const isPresent = tokenValue !== undefined;
         const displayLabel = hint.optional ? `[${hint.label}]` : hint.label;
 
+        // CRON macro
+        const isMacro = value().trim().startsWith('@') ||
+          // systemd macro
+          value().trim().endsWith('ly');
+
         return (
           <Button
             variant="ghost"
             size="sm"
-            disabled={!isPresent || (state() === 'valid' && value().trim().startsWith('@'))}
+            disabled={
+              !isPresent || (state() === 'valid' && isMacro)}
             class={cn(
               'flex h-fit min-w-[21%] flex-shrink-0 flex-col items-center justify-center gap-0 py-1.5 font-mono font-normal lg:min-w-0 lg:flex-1',
               {
