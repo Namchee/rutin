@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { ScheduleFormat } from '@/types/schedule';
 
-import { Parsers } from '../parsers';
+import { Processors } from '../processors';
 
 /**
  * Convert `expr` from format `from` into format `to`.
  */
 function convert(expr: string, from: ScheduleFormat, to: ScheduleFormat): string {
-  const { tokens } = Parsers[from].normalize(expr);
-  return Parsers[to].convert(tokens, expr, from).value;
+  const { tokens } = Processors[from].normalize(expr);
+  return Processors[to].convert(tokens, expr, from).value;
 }
 
 const ALL_FORMATS: ScheduleFormat[] = ['unix', 'node', 'quartz', 'amazon', 'cf-workers', 'systemd'];
@@ -110,8 +110,7 @@ describe('cross-format round trips', () => {
 });
 
 describe('converted output is valid in the target format', () => {
-  // Canonical expressions per source format. Every one of them must convert
-  // to a *valid* expression in every other format.
+  // Canonical expressions per source format
   const sources: Array<[string, ScheduleFormat]> = [
     ['0 12 * * *', 'unix'],
     ['30 9 * * 1-5', 'unix'],
@@ -143,7 +142,7 @@ describe('converted output is valid in the target format', () => {
 
       it(`${from} -> ${to}: ${expr}`, () => {
         const converted = convert(expr, from, to);
-        const result = Parsers[to].process(converted);
+        const result = Processors[to].process(converted);
         expect(result.status, `${from}->${to} produced ${converted}`).toBe('valid');
       });
     }

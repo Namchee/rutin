@@ -1,5 +1,6 @@
 import type { Temporal } from 'temporal-polyfill/full';
 import type { FieldName, NormalizedSchedule, ScheduleFormat, TokenMap } from '@/types/schedule';
+import type { DescriptorSegment } from '../descriptor';
 
 interface BaseValidationResult {
   normal: boolean;
@@ -9,7 +10,7 @@ interface BaseValidationResult {
 interface ValidSchedule extends BaseValidationResult {
   status: 'valid';
   generator: Generator<Temporal.PlainDateTime, unknown, unknown>;
-  descriptor: string;
+  descriptor: DescriptorSegment[];
 }
 
 interface IncompleteSchedule extends BaseValidationResult {

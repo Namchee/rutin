@@ -1,17 +1,26 @@
-import { toString as describeSchedule } from 'cronstrue';
 import { Temporal } from 'temporal-polyfill/full';
-import type { FieldNode } from '@/types/lexer';
+import type { Expression, FieldNode } from '@/types/lexer';
 import type { FieldName, NormalizedSchedule, ScheduleFormat, TokenMap } from '@/types/schedule';
-import { expandValues, type NumericBounds, parseExpression } from './expression';
+import { describeSegments } from '../descriptor';
+import {
+  expandValues,
+  isMultiExpression,
+  type NumericBounds,
+  parseExpression,
+} from '../expression';
 import { createTicker, daysInMonth, type Position, weekdayOf } from './ticker';
 import type { ScheduleParser } from './types';
 import {
   BASIC_NODES,
   type FieldRule,
   type LastDayKind,
-  validateToken,
+  validateExpression,
   type WildcardKind,
 } from './validator';
+
+interface ParsedNormalizedSchedule extends NormalizedSchedule {
+  expressions: Partial<Record<FieldName, Expression>>;
+}
 
 interface Field {
   allow?: ReadonlySet<FieldNode['type']>;
@@ -257,41 +266,8 @@ function aliasPattern(aliases: Record<string, number>): RegExp {
   return pattern;
 }
 
-const DESCRIBE_CACHE_LIMIT = 256;
-const describeCache = new Map<string, string>();
-
 const RANGE_CACHE_LIMIT = 1024;
 const rangeCache = new Map<string, number[]>();
-
-/**
- * Describe an expression, reusing previous results.
- *
- * @param {string} value Normalized expression
- * @param {boolean} isZeroBased Whether day of week starts at 0
- * @returns {string} Human readable description
- */
-function describe(value: string, isZeroBased: boolean): string {
-  const key = `${isZeroBased ? 1 : 0}:${value}`;
-  const cached = describeCache.get(key);
-
-  if (cached !== undefined) {
-    return cached;
-  }
-
-  const descriptor = describeSchedule(value, { dayOfWeekStartIndexZero: isZeroBased });
-
-  if (describeCache.size >= DESCRIBE_CACHE_LIMIT) {
-    const oldest = describeCache.keys().next().value;
-
-    if (oldest !== undefined) {
-      describeCache.delete(oldest);
-    }
-  }
-
-  describeCache.set(key, descriptor);
-
-  return descriptor;
-}
 
 /**
  * Get possible numerical range from a schedule token.
@@ -416,7 +392,7 @@ export function collapseExpressions(token: string, field: Field): string {
 
   // Find shortest equivalent form
   const parts: string[] = [];
-  for (let i = 0; i < values.length; ) {
+  for (let i = 0; i < values.length;) {
     let j = i;
     while (j + 1 < values.length && values[j + 1] === values[j] + 1) {
       j++;
@@ -769,7 +745,7 @@ function compileDayField(
     };
   }
 
-  const parts: FieldNode[] = node.type === 'multi' ? node.value : [node];
+  const parts: FieldNode[] = isMultiExpression(node) ? node.value : [node];
   const matchers: DayMatcher[] = [];
 
   for (const part of parts) {
@@ -797,6 +773,37 @@ export function isNormal(expr: string, normalize: (expr: string) => NormalizedSc
 }
 
 /**
+ * Parse normalized tokens once for the descriptor.
+ *
+ * @param {TokenMap} tokens Normalized token field to value mapping
+ * @param {boolean} isDoWZeroBased Whether day-of-week uses zero-based indexing
+ * @returns {Partial<Record<FieldName, Expression>>} Parsed field expressions
+ */
+export function parseTokenExpressions(
+  tokens: TokenMap,
+  isDoWZeroBased: boolean,
+): Partial<Record<FieldName, Expression>> {
+  const expressions: Partial<Record<FieldName, Expression>> = {};
+
+  for (const [name, token] of Object.entries(tokens)) {
+    if (!token) {
+      continue;
+    }
+
+    const field = name as FieldName;
+    const value =
+      field === 'dayOfWeek' && isDoWZeroBased ? toOneBasedDayOfWeek(token.value) : token.value;
+    const node = parseExpression(value);
+
+    if (node) {
+      expressions[field] = node;
+    }
+  }
+
+  return expressions;
+}
+
+/**
  * Perform a normalization on the current expression.
  *
  * A normalization is a process that:
@@ -809,7 +816,8 @@ export function isNormal(expr: string, normalize: (expr: string) => NormalizedSc
  * @param {(expr: string) => TokenMap} tokenizer Tokenizer of the parser
  * @param {Partial<Record<FieldName, Field>>} fields Dialect definition of every field
  * @param {FieldName[]} fieldOrder Canonical field order
- * @returns {NormalizedSchedule} Normalized expression
+ * @param {boolean} isDoWZeroBased Whether day-of-week uses zero-based indexing
+ * @returns {ParsedNormalizedSchedule} Normalized expression with parsed expressions
  */
 function normalizeExpression(
   expr: string,
@@ -817,10 +825,14 @@ function normalizeExpression(
   tokenizer: (expr: string) => TokenMap,
   fields: Partial<Record<FieldName, Field>>,
   fieldOrder: FieldName[],
-): NormalizedSchedule {
+  isDoWZeroBased = false,
+): ParsedNormalizedSchedule {
   if (macros && expr.trim() in macros) {
+    const tokens = tokenizer(macros[expr.trim()]);
+
     return {
-      tokens: tokenizer(macros[expr.trim()]),
+      expressions: parseTokenExpressions(tokens, isDoWZeroBased),
+      tokens,
       value: macros[expr.trim()],
     };
   }
@@ -845,6 +857,7 @@ function normalizeExpression(
   }
 
   return {
+    expressions: parseTokenExpressions(normalizedTokens, isDoWZeroBased),
     tokens: normalizedTokens,
     value: collapsed.filter(Boolean).join(' '),
   };
@@ -1005,7 +1018,7 @@ export function createScheduleParser({
      * @returns {NormalizedSchedule} Normalized expression
      */
     normalize(expr: string): NormalizedSchedule {
-      return normalizeExpression(expr, macros, tokenizer, fields, fieldOrder);
+      return normalizeExpression(expr, macros, tokenizer, fields, fieldOrder, isDoWZeroBased);
     },
 
     process(expr: string): ReturnType<ScheduleParser['process']> {
@@ -1015,10 +1028,10 @@ export function createScheduleParser({
       if (trimmedExpr.startsWith('@') && macros) {
         // it's complete
         if (trimmedExpr in macros) {
-          const normalized = normalizeExpression(expr, macros, tokenizer, fields, fieldOrder);
+          const normalized = normalizeExpression(expr, macros, tokenizer, fields, fieldOrder, isDoWZeroBased);
 
           return {
-            descriptor: describe(normalized.value, isDoWZeroBased),
+            descriptor: describeSegments(normalized.expressions),
             generator: iterateSchedule(
               macros[trimmedExpr],
               Temporal.Now.plainDateTimeISO(),
@@ -1071,7 +1084,12 @@ export function createScheduleParser({
           continue;
         }
 
-        if (validateToken(fieldName, v.value, rule).length > 0) {
+        const node = parseExpression(v.value);
+        const errors = node
+          ? validateExpression(fieldName, node, rule)
+          : [{ field: fieldName, reason: 'malformed' as const, token: v.value }];
+
+        if (errors.length > 0) {
           error.push(fieldName);
         }
       }
@@ -1080,7 +1098,7 @@ export function createScheduleParser({
         return {
           error,
           normal:
-            normalizeExpression(trimmedExpr, macros, tokenizer, fields, fieldOrder).value ===
+            normalizeExpression(trimmedExpr, macros, tokenizer, fields, fieldOrder, isDoWZeroBased).value ===
             trimmedExpr,
           status: 'invalid',
           tokens,
@@ -1094,7 +1112,7 @@ export function createScheduleParser({
         return {
           error: [],
           normal:
-            normalizeExpression(trimmedExpr, macros, tokenizer, fields, fieldOrder).value ===
+            normalizeExpression(trimmedExpr, macros, tokenizer, fields, fieldOrder, isDoWZeroBased).value ===
             trimmedExpr,
           status: 'incomplete',
           tokens,
@@ -1107,42 +1125,31 @@ export function createScheduleParser({
         return {
           error: [],
           normal:
-            normalizeExpression(trimmedExpr, macros, tokenizer, fields, fieldOrder).value ===
+            normalizeExpression(trimmedExpr, macros, tokenizer, fields, fieldOrder, isDoWZeroBased).value ===
             trimmedExpr,
           status: 'invalid',
           tokens,
         };
       }
 
-      // Normalize once: both the `normal` flag and the descriptor need it, and
-      // it is the most expensive step after `cronstrue`.
-      const normalized = normalizeExpression(trimmedExpr, macros, tokenizer, fields, fieldOrder);
+      // Normalize only once
+      const normalized = normalizeExpression(trimmedExpr, macros, tokenizer, fields, fieldOrder, isDoWZeroBased);
       const normal = normalized.value === trimmedExpr;
 
-      try {
-        return {
-          descriptor: describe(normalized.value, isDoWZeroBased),
-          generator: iterateSchedule(
-            trimmedExpr,
-            Temporal.Now.plainDateTimeISO(),
-            fields,
-            fieldOrder,
-            tokenizer,
-            isDoWZeroBased,
-          ),
-          normal,
-          status: 'valid',
-          tokens,
-        };
-        // handle cronstrue error
-      } catch {
-        return {
-          error: [],
-          normal,
-          status: 'invalid',
-          tokens,
-        };
-      }
+      return {
+        descriptor: describeSegments(normalized.expressions),
+        generator: iterateSchedule(
+          trimmedExpr,
+          Temporal.Now.plainDateTimeISO(),
+          fields,
+          fieldOrder,
+          tokenizer,
+          isDoWZeroBased,
+        ),
+        normal,
+        status: 'valid',
+        tokens,
+      };
     },
   };
 }

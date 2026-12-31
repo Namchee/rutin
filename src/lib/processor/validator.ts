@@ -4,7 +4,12 @@
 
 import type { FieldNode } from '@/types/lexer';
 import type { FieldName } from '@/types/schedule';
-import { parseExpression } from './expression';
+import {
+  isAliasExpression,
+  isNumericExpression,
+  isWildcardExpression,
+  parseExpression,
+} from '../expression';
 
 export type ValidationErrorReason = 'malformed' | 'outOfRange' | 'unsupported';
 
@@ -69,20 +74,18 @@ const BOTH_LAST_DAY_KINDS: ReadonlySet<LastDayKind> = new Set(['day', 'weekday']
 const DEFAULT_MAX_OCCURRENCE = 5;
 
 /**
- * Parse and validate a raw field token.
+ * Validate an already parsed field expression.
  *
- * @param {FieldName} field Field the token belongs to
- * @param {string} token Raw token, aliases already substituted
+ * @param {FieldName} field Field the expression belongs to
+ * @param {FieldNode} node Parsed field expression
  * @param {FieldRule} rule Constraints the dialect imposes on the field
  * @returns {ValidationError[]} Every violation found. Empty means valid.
  */
-export function validateToken(field: FieldName, token: string, rule: FieldRule): ValidationError[] {
-  const node = parseExpression(token);
-
-  if (!node) {
-    return [{ field, reason: 'malformed', token }];
-  }
-
+export function validateExpression(
+  field: FieldName,
+  node: FieldNode,
+  rule: FieldRule,
+): ValidationError[] {
   const errors: ValidationError[] = [];
   visit(field, node, rule, errors);
 
@@ -104,7 +107,7 @@ function checkNumeric(
   rule: FieldRule,
   errors: ValidationError[],
 ): void {
-  if (node.type !== 'alias' && node.type !== 'numeric') {
+  if (!isAliasExpression(node) && !isNumericExpression(node)) {
     return;
   }
 
@@ -136,7 +139,7 @@ function checkStep(
   visit(field, node.value, rule, errors);
 
   // Step doesn't allow `?` wildcard
-  if (node.value.type === 'wildcard' && node.value.kind === '?') {
+  if (isWildcardExpression(node.value) && node.value.kind === '?') {
     fail(field, node, 'malformed', errors);
   }
 

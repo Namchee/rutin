@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { ScheduleFormat } from '@/types/schedule';
 
-import { Parsers } from '../parsers';
+import { Processors } from '../processors';
 import { UNIXParser } from './unix';
 
 function convert(expr: string, from: ScheduleFormat): string {
-  const { tokens } = Parsers[from].normalize(expr);
+  const { tokens } = Processors[from].normalize(expr);
   return UNIXParser.convert(tokens, expr, from).value;
 }
 
@@ -91,6 +91,22 @@ describe('unix: process status', () => {
     if (result.status === 'valid') {
       expect(result.descriptor.length).toBeGreaterThan(0);
       expect(typeof result.generator.next).toBe('function');
+    }
+  });
+
+  it.for([
+    ['@annually', 'At midnight on the 1st of January'],
+    ['0 12 * * *', 'At noon every day'],
+    ['30 9 * * *', 'At 09:30 every day'],
+    ['0 * * * *', 'At the start of every hour'],
+    ['5 * * * *', 'At the start of minute 5 of every hour'],
+    ['*/5 * * * *', 'At the start of every 5th minute'],
+    ['* * * * *', 'Every minute'],
+  ])('describes 5-field \'%s\' as \'%s\'', ([expr, expected]) => {
+    const result = UNIXParser.process(expr);
+    expect(result.status).toBe('valid');
+    if (result.status === 'valid') {
+      expect(result.descriptor.map(segment => segment.text).join('')).toBe(expected);
     }
   });
 
