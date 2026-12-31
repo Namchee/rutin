@@ -1,7 +1,7 @@
-import { toString as describeSchedule } from 'cronstrue';
 import { Temporal } from 'temporal-polyfill/full';
 import type { FieldName, NormalizedSchedule, ScheduleFormat, TokenMap } from '@/types/schedule';
-import { OneBasedDayToNumber, UnixLikeMacros } from './base';
+import { describeSegments } from '../descriptor';
+import { OneBasedDayToNumber, parseTokenExpressions, UnixLikeMacros } from './base';
 import { QuartzParser } from './quartz';
 import { createTicker, daysInMonth, type Position, weekdayOf } from './ticker';
 
@@ -810,6 +810,12 @@ function dayToSystemd(token: string): string {
   return cronComponentToSystemd(token);
 }
 
+function describeSystemd(value: string) {
+  const converted = QuartzParser.convert(tokenize(value), value, 'systemd');
+
+  return describeSegments(parseTokenExpressions(converted.tokens, false));
+}
+
 // probably the worst design I've written here.
 // Maybe need a revisit?
 export const SystemdParser: ScheduleParser = {
@@ -925,10 +931,7 @@ export const SystemdParser: ScheduleParser = {
       // it's complete
       if (trimmedExpr in Macros) {
         return {
-          descriptor: describeSchedule(
-            QuartzParser.convert(tokenize(Macros[trimmedExpr]), Macros[trimmedExpr], 'systemd')
-              .value,
-          ),
+          descriptor: describeSystemd(Macros[trimmedExpr]),
           generator: generator(Macros[trimmedExpr], Temporal.Now.plainDateTimeISO()),
           normal: false,
           status: 'valid',
@@ -1000,16 +1003,12 @@ export const SystemdParser: ScheduleParser = {
     }
 
     try {
+      const normalized = SystemdParser.normalize(trimmedExpr);
+
       return {
-        descriptor: describeSchedule(
-          QuartzParser.convert(
-            tokenize(SystemdParser.normalize(trimmedExpr).value),
-            SystemdParser.normalize(trimmedExpr).value,
-            'systemd',
-          ).value,
-        ),
+        descriptor: describeSystemd(normalized.value),
         generator: generator(trimmedExpr, Temporal.Now.plainDateTimeISO()),
-        normal: SystemdParser.normalize(trimmedExpr).value === trimmedExpr,
+        normal: normalized.value === trimmedExpr,
         status: 'valid',
         tokens,
       };

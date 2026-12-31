@@ -779,7 +779,7 @@ export function isNormal(expr: string, normalize: (expr: string) => NormalizedSc
  * @param {boolean} isDoWZeroBased Whether day-of-week uses zero-based indexing
  * @returns {Partial<Record<FieldName, Expression>>} Parsed field expressions
  */
-function parseTokenExpressions(
+export function parseTokenExpressions(
   tokens: TokenMap,
   isDoWZeroBased: boolean,
 ): Partial<Record<FieldName, Expression>> {
