@@ -1132,35 +1132,24 @@ export function createScheduleParser({
         };
       }
 
-      // Normalize once: both the `normal` flag and the descriptor need it, and
-      // it is the most expensive step after `cronstrue`.
+      // Normalize only once
       const normalized = normalizeExpression(trimmedExpr, macros, tokenizer, fields, fieldOrder, isDoWZeroBased);
       const normal = normalized.value === trimmedExpr;
 
-      try {
-        return {
-          descriptor: describeSegments(normalized.expressions),
-          generator: iterateSchedule(
-            trimmedExpr,
-            Temporal.Now.plainDateTimeISO(),
-            fields,
-            fieldOrder,
-            tokenizer,
-            isDoWZeroBased,
-          ),
-          normal,
-          status: 'valid',
-          tokens,
-        };
-        // handle cronstrue error
-      } catch {
-        return {
-          error: [],
-          normal,
-          status: 'invalid',
-          tokens,
-        };
-      }
+      return {
+        descriptor: describeSegments(normalized.expressions),
+        generator: iterateSchedule(
+          trimmedExpr,
+          Temporal.Now.plainDateTimeISO(),
+          fields,
+          fieldOrder,
+          tokenizer,
+          isDoWZeroBased,
+        ),
+        normal,
+        status: 'valid',
+        tokens,
+      };
     },
   };
 }
